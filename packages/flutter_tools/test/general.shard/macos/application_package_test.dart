@@ -2,230 +2,282 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'dart:convert';
 
 import 'package:file/file.dart';
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/os.dart';
-import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/base/utils.dart';
-import 'package:flutter_tools/src/globals_null_migrated.dart' as globals;
+import 'package:flutter_tools/src/build_info.dart';
 import 'package:flutter_tools/src/ios/plist_parser.dart';
 import 'package:flutter_tools/src/macos/application_package.dart';
-import 'package:mockito/mockito.dart';
+import 'package:flutter_tools/src/project.dart';
+import 'package:test/fake.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
+import '../../src/fakes.dart' show FakeToolContext;
 
 void main() {
   group('PrebuiltMacOSApp', () {
-    MockOperatingSystemUtils os;
-    final Map<Type, Generator> overrides = <Type, Generator>{
-      FileSystem: () => MemoryFileSystem.test(),
-      ProcessManager: () => FakeProcessManager.any(),
-      PlistParser: () => FakePlistUtils(),
-      Platform: _kNoColorTerminalPlatform,
-      OperatingSystemUtils: () => os,
-    };
+    late FakeOperatingSystemUtils os;
+    late FileSystem fileSystem;
+    late BufferLogger logger;
+    late FakePlistUtils plistParser;
+    late FakeToolContext toolContext;
 
     setUp(() {
-      os = MockOperatingSystemUtils();
+      fileSystem = MemoryFileSystem.test();
+      os = FakeOperatingSystemUtils();
+      logger = BufferLogger.test();
+      plistParser = FakePlistUtils(fileSystem);
+      toolContext = FakeToolContext(fs: fileSystem, logger: logger, os: os);
     });
 
-    testUsingContext('Error on non-existing file', () {
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('not_existing.app'))
-              as PrebuiltMacOSApp;
+    test('Error on non-existing file', () {
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('not_existing.app'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
+      expect(macosApp, isNull);
+      expect(logger.errorText, contains('File "not_existing.app" does not exist.'));
+    });
+
+    test('Error on non-app-bundle folder', () {
+      fileSystem.directory('regular_folder').createSync();
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('regular_folder'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
+      expect(macosApp, isNull);
+      expect(logger.errorText, contains('Folder "regular_folder" is not an app bundle.'));
+    });
+
+    test('Error on no info.plist', () {
+      fileSystem.directory('bundle.app').createSync();
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('bundle.app'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
       expect(macosApp, isNull);
       expect(
-        testLogger.errorText,
-        'File "not_existing.app" does not exist.\n',
+        logger.errorText,
+        contains('Invalid prebuilt macOS app. Does not contain Info.plist.'),
       );
-    }, overrides: overrides);
+    });
 
-    testUsingContext('Error on non-app-bundle folder', () {
-      globals.fs.directory('regular_folder').createSync();
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('regular_folder'))
-              as PrebuiltMacOSApp;
-      expect(macosApp, isNull);
-      expect(testLogger.errorText,
-          'Folder "regular_folder" is not an app bundle.\n');
-    }, overrides: overrides);
-
-    testUsingContext('Error on no info.plist', () {
-      globals.fs.directory('bundle.app').createSync();
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('bundle.app'))
-              as PrebuiltMacOSApp;
-      expect(macosApp, isNull);
-      expect(
-        testLogger.errorText,
-        'Invalid prebuilt macOS app. Does not contain Info.plist.\n',
-      );
-    }, overrides: overrides);
-
-    testUsingContext('Error on info.plist missing bundle identifier', () {
-      final String contentsDirectory =
-          globals.fs.path.join('bundle.app', 'Contents');
-      globals.fs.directory(contentsDirectory).createSync(recursive: true);
-      globals.fs
-          .file(globals.fs.path.join('bundle.app', 'Contents', 'Info.plist'))
+    test('Error on info.plist missing bundle identifier', () {
+      final String contentsDirectory = fileSystem.path.join('bundle.app', 'Contents');
+      fileSystem.directory(contentsDirectory).createSync(recursive: true);
+      fileSystem
+          .file(fileSystem.path.join('bundle.app', 'Contents', 'Info.plist'))
           .writeAsStringSync(badPlistData);
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('bundle.app'))
-              as PrebuiltMacOSApp;
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('bundle.app'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
       expect(macosApp, isNull);
       expect(
-        testLogger.errorText,
-        contains(
-            'Invalid prebuilt macOS app. Info.plist does not contain bundle identifier\n'),
+        logger.errorText,
+        contains('Invalid prebuilt macOS app. Info.plist does not contain bundle identifier'),
       );
-    }, overrides: overrides);
+    });
 
-    testUsingContext('Error on info.plist missing executable', () {
-      final String contentsDirectory =
-          globals.fs.path.join('bundle.app', 'Contents');
-      globals.fs.directory(contentsDirectory).createSync(recursive: true);
-      globals.fs
-          .file(globals.fs.path.join('bundle.app', 'Contents', 'Info.plist'))
+    test('Error on info.plist missing executable', () {
+      final String contentsDirectory = fileSystem.path.join('bundle.app', 'Contents');
+      fileSystem.directory(contentsDirectory).createSync(recursive: true);
+      fileSystem
+          .file(fileSystem.path.join('bundle.app', 'Contents', 'Info.plist'))
           .writeAsStringSync(badPlistDataNoExecutable);
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('bundle.app'))
-              as PrebuiltMacOSApp;
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('bundle.app'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
       expect(macosApp, isNull);
       expect(
-        testLogger.errorText,
-        contains(
-            'Invalid prebuilt macOS app. Info.plist does not contain bundle executable\n'),
+        logger.errorText,
+        contains('Invalid prebuilt macOS app. Info.plist does not contain bundle executable'),
       );
-    }, overrides: overrides);
+    });
 
-    testUsingContext('Success with app bundle', () {
-      final String appDirectory =
-          globals.fs.path.join('bundle.app', 'Contents', 'MacOS');
-      globals.fs.directory(appDirectory).createSync(recursive: true);
-      globals.fs
-          .file(globals.fs.path.join('bundle.app', 'Contents', 'Info.plist'))
+    test('Success with app bundle', () {
+      final String appDirectory = fileSystem.path.join('bundle.app', 'Contents', 'MacOS');
+      fileSystem.directory(appDirectory).createSync(recursive: true);
+      fileSystem
+          .file(fileSystem.path.join('bundle.app', 'Contents', 'Info.plist'))
           .writeAsStringSync(plistData);
-      globals.fs
-          .file(globals.fs.path.join(appDirectory, executableName))
-          .createSync();
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('bundle.app'))
+      fileSystem.file(fileSystem.path.join(appDirectory, executableName)).createSync();
+      final macosApp =
+          MacOSApp.fromPrebuiltApp(
+                fileSystem.file('bundle.app'),
+                plistParser: plistParser,
+                toolContext: toolContext,
+              )!
               as PrebuiltMacOSApp;
-      expect(testLogger.errorText, isEmpty);
-      expect(macosApp.bundleDir.path, 'bundle.app');
+
+      expect(logger.errorText, isEmpty);
+      expect(macosApp.uncompressedBundle.path, 'bundle.app');
       expect(macosApp.id, 'fooBundleId');
       expect(macosApp.bundleName, 'bundle.app');
-    }, overrides: overrides);
+    });
 
-    testUsingContext('Bad zipped app, no payload dir', () {
-      globals.fs.file('app.zip').createSync();
-      when(os.unzip(globals.fs.file('app.zip'), any))
-          .thenAnswer((Invocation _) {});
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('app.zip'))
-              as PrebuiltMacOSApp;
+    test('Bad zipped app, no payload dir', () {
+      fileSystem.file('app.zip').createSync();
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('app.zip'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
+
       expect(macosApp, isNull);
-      expect(
-        testLogger.errorText,
-        'Archive "app.zip" does not contain a single app bundle.\n',
-      );
-    }, overrides: overrides);
+      expect(logger.errorText, contains('Archive "app.zip" does not contain a single app bundle.'));
+    });
 
-    testUsingContext('Bad zipped app, two app bundles', () {
-      globals.fs.file('app.zip').createSync();
-      when(os.unzip(any, any)).thenAnswer((Invocation invocation) {
-        final File zipFile = invocation.positionalArguments[0] as File;
+    test('Bad zipped app, two app bundles', () {
+      fileSystem.file('app.zip').createSync();
+      os.unzipOverride = (File zipFile, Directory targetDirectory) {
         if (zipFile.path != 'app.zip') {
           return;
         }
-        final Directory targetDirectory =
-            invocation.positionalArguments[1] as Directory;
-        final String bundlePath1 =
-            globals.fs.path.join(targetDirectory.path, 'bundle1.app');
-        final String bundlePath2 =
-            globals.fs.path.join(targetDirectory.path, 'bundle2.app');
-        globals.fs.directory(bundlePath1).createSync(recursive: true);
-        globals.fs.directory(bundlePath2).createSync(recursive: true);
-      });
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('app.zip'))
-              as PrebuiltMacOSApp;
-      expect(macosApp, isNull);
-      expect(testLogger.errorText,
-          'Archive "app.zip" does not contain a single app bundle.\n');
-    }, overrides: overrides);
+        final String bundlePath1 = fileSystem.path.join(targetDirectory.path, 'bundle1.app');
+        final String bundlePath2 = fileSystem.path.join(targetDirectory.path, 'bundle2.app');
+        fileSystem.directory(bundlePath1).createSync(recursive: true);
+        fileSystem.directory(bundlePath2).createSync(recursive: true);
+      };
+      final macosApp = MacOSApp.fromPrebuiltApp(
+        fileSystem.file('app.zip'),
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as PrebuiltMacOSApp?;
 
-    testUsingContext('Success with zipped app', () {
-      globals.fs.file('app.zip').createSync();
-      when(os.unzip(any, any)).thenAnswer((Invocation invocation) {
-        final File zipFile = invocation.positionalArguments[0] as File;
+      expect(macosApp, isNull);
+      expect(logger.errorText, contains('Archive "app.zip" does not contain a single app bundle.'));
+    });
+
+    test('Success with zipped app', () {
+      fileSystem.file('app.zip').createSync();
+      os.unzipOverride = (File zipFile, Directory targetDirectory) {
         if (zipFile.path != 'app.zip') {
           return;
         }
-        final Directory targetDirectory =
-            invocation.positionalArguments[1] as Directory;
-        final Directory bundleAppContentsDir = globals.fs.directory(globals
-            .fs.path
-            .join(targetDirectory.path, 'bundle.app', 'Contents'));
+        final Directory bundleAppContentsDir = fileSystem.directory(
+          fileSystem.path.join(targetDirectory.path, 'bundle.app', 'Contents'),
+        );
         bundleAppContentsDir.createSync(recursive: true);
-        globals.fs
-            .file(globals.fs.path.join(bundleAppContentsDir.path, 'Info.plist'))
+        fileSystem
+            .file(fileSystem.path.join(bundleAppContentsDir.path, 'Info.plist'))
             .writeAsStringSync(plistData);
-        globals.fs
-            .directory(globals.fs.path.join(bundleAppContentsDir.path, 'MacOS'))
+        fileSystem.directory(fileSystem.path.join(bundleAppContentsDir.path, 'MacOS')).createSync();
+        fileSystem
+            .file(fileSystem.path.join(bundleAppContentsDir.path, 'MacOS', executableName))
             .createSync();
-        globals.fs
-            .file(globals.fs.path
-                .join(bundleAppContentsDir.path, 'MacOS', executableName))
-            .createSync();
-      });
-      final PrebuiltMacOSApp macosApp =
-          MacOSApp.fromPrebuiltApp(globals.fs.file('app.zip'))
+      };
+      final macosApp =
+          MacOSApp.fromPrebuiltApp(
+                fileSystem.file('app.zip'),
+                plistParser: plistParser,
+                toolContext: toolContext,
+              )!
               as PrebuiltMacOSApp;
-      expect(testLogger.errorText, isEmpty);
-      expect(macosApp.bundleDir.path, endsWith('bundle.app'));
+
+      expect(logger.errorText, isEmpty);
+      expect(macosApp.uncompressedBundle.path, endsWith('bundle.app'));
       expect(macosApp.id, 'fooBundleId');
       expect(macosApp.bundleName, endsWith('bundle.app'));
-    }, overrides: overrides);
+    });
+
+    test('Success with project', () {
+      final macosApp = MacOSApp.fromMacOSProject(
+        FlutterProject.fromDirectoryTest(fileSystem.currentDirectory).macos,
+        plistParser: plistParser,
+        toolContext: toolContext,
+      );
+
+      expect(logger.errorText, isEmpty);
+      expect(macosApp.id, 'com.example.placeholder');
+      expect(macosApp.name, 'macOS');
+    });
+
+    test('Chooses the correct directory for application.', () {
+      final MacOSProject project = FlutterProject.fromDirectoryTest(fileSystem.currentDirectory)
+          .macos;
+      final macosApp = MacOSApp.fromMacOSProject(
+        project,
+        plistParser: plistParser,
+        toolContext: toolContext,
+      ) as BuildableMacOSApp;
+
+      const vanillaApp = BuildInfo(
+        BuildMode.debug,
+        null,
+        treeShakeIcons: false,
+        packageConfigPath: '.dart_tool/package_config.json',
+      );
+      String? applicationBundle = macosApp.bundleDirectory(vanillaApp);
+      expect(applicationBundle, 'Debug');
+
+      const flavoredApp = BuildInfo(
+        BuildMode.release,
+        'flavor',
+        treeShakeIcons: false,
+        packageConfigPath: '.dart_tool/package_config.json',
+      );
+      applicationBundle = macosApp.bundleDirectory(flavoredApp);
+      expect(applicationBundle, 'Release-flavor');
+    });
   });
 }
 
-class MockOperatingSystemUtils extends Mock implements OperatingSystemUtils {}
+class FakeOperatingSystemUtils extends Fake implements OperatingSystemUtils {
+  FakeOperatingSystemUtils();
 
-FakePlatform _kNoColorTerminalPlatform() => FakePlatform(stdoutSupportsAnsi: false);
-final Map<Type, Generator> noColorTerminalOverride = <Type, Generator>{
-  Platform: _kNoColorTerminalPlatform,
-};
+  void Function(File, Directory)? unzipOverride;
+
+  @override
+  void unzip(File file, Directory targetDirectory) {
+    unzipOverride?.call(file, targetDirectory);
+  }
+}
 
 class FakePlistUtils extends Fake implements PlistParser {
+  FakePlistUtils(this.fileSystem);
+
+  final FileSystem? fileSystem;
+
   @override
-  Map<String, dynamic> parseFile(String plistFilePath) {
-    final File file = globals.fs.file(plistFilePath);
+  Map<String, Object> parseFile(String plistFilePath) {
+    final File file = fileSystem!.file(plistFilePath);
     if (!file.existsSync()) {
-      return <String, dynamic>{};
+      return <String, Object>{};
     }
-    return castStringKeyedMap(json.decode(file.readAsStringSync()));
+    return castStringKeyedMap(json.decode(file.readAsStringSync()))!.cast();
   }
 }
 
 // Contains no bundle identifier.
-const String badPlistData = '''
+const badPlistData = '''
 {}
 ''';
 
 // Contains no bundle executable.
-const String badPlistDataNoExecutable = '''
+const badPlistDataNoExecutable = '''
 {"CFBundleIdentifier": "fooBundleId"}
 ''';
 
-const String executableName = 'foo';
+const executableName = 'foo';
 
-const String plistData = '''
+const plistData =
+    '''
 {"CFBundleIdentifier": "fooBundleId", "CFBundleExecutable": "$executableName"}
 ''';

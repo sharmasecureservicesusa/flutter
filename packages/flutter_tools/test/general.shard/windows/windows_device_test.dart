@@ -2,13 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/build_info.dart';
+import 'package:flutter_tools/src/cache.dart';
+import 'package:flutter_tools/src/convert.dart';
 import 'package:flutter_tools/src/device.dart';
 import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/project.dart';
@@ -16,15 +16,19 @@ import 'package:flutter_tools/src/windows/application_package.dart';
 import 'package:flutter_tools/src/windows/windows_device.dart';
 import 'package:flutter_tools/src/windows/windows_workflow.dart';
 import 'package:test/fake.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_process_manager.dart';
 import '../../src/fakes.dart';
+import '../../src/package_config.dart';
 
 void main() {
-  testWithoutContext('WindowsDevice defaults', () async {
+  test('WindowsDevice defaults', () async {
     final WindowsDevice windowsDevice = setUpWindowsDevice();
-    final PrebuiltWindowsApp windowsApp = PrebuiltWindowsApp(executable: 'foo');
+    final File dummyFile = MemoryFileSystem.test().file('dummy');
+    final windowsApp = PrebuiltWindowsApp(executable: 'foo', applicationPackage: dummyFile);
 
     expect(await windowsDevice.targetPlatform, TargetPlatform.windows_x64);
     expect(windowsDevice.name, 'Windows');
@@ -40,89 +44,40 @@ void main() {
     expect(windowsDevice.supportsRuntimeMode(BuildMode.jitRelease), false);
   });
 
-  testWithoutContext('WindowsUwpDevice defaults', () async {
-    final WindowsUWPDevice windowsDevice = setUpWindowsUwpDevice();
-    final PrebuiltWindowsApp windowsApp = PrebuiltWindowsApp(executable: 'foo');
-
-    expect(await windowsDevice.targetPlatform, TargetPlatform.windows_uwp_x64);
-    expect(windowsDevice.name, 'Windows (UWP)');
-    expect(await windowsDevice.installApp(windowsApp), true);
-    expect(await windowsDevice.uninstallApp(windowsApp), true);
-    expect(await windowsDevice.isLatestBuildInstalled(windowsApp), true);
-    expect(await windowsDevice.isAppInstalled(windowsApp), true);
-    expect(windowsDevice.category, Category.desktop);
-
-    expect(windowsDevice.supportsRuntimeMode(BuildMode.debug), true);
-    expect(windowsDevice.supportsRuntimeMode(BuildMode.profile), true);
-    expect(windowsDevice.supportsRuntimeMode(BuildMode.release), true);
-    expect(windowsDevice.supportsRuntimeMode(BuildMode.jitRelease), false);
-  });
-
-  testWithoutContext('WindowsDevices does not list devices if the workflow is unsupported', () async {
-    expect(await WindowsDevices(
-      windowsWorkflow: WindowsWorkflow(
-        featureFlags: TestFeatureFlags(isWindowsEnabled: false),
-        platform: FakePlatform(operatingSystem: 'windows'),
-      ),
-      featureFlags: TestFeatureFlags(isWindowsEnabled: false),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      fileSystem: MemoryFileSystem.test(),
-    ).devices, <Device>[]);
-  });
-
-  testWithoutContext('WindowsDevices lists a devices if the workflow is supported', () async {
-    expect(await WindowsDevices(
-      windowsWorkflow: WindowsWorkflow(
-        featureFlags: TestFeatureFlags(isWindowsEnabled: true),
-        platform: FakePlatform(operatingSystem: 'windows')
-      ),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      fileSystem: MemoryFileSystem.test(),
-      featureFlags: TestFeatureFlags(isWindowsEnabled: true),
-    ).devices, hasLength(1));
-  });
-
-  testWithoutContext('WindowsDevices lists a UWP Windows device if feature is enabled', () async {
-    final FeatureFlags featureFlags = TestFeatureFlags(isWindowsEnabled: true, isWindowsUwpEnabled: true);
-    expect(await WindowsDevices(
-      windowsWorkflow: WindowsWorkflow(
-        featureFlags: featureFlags,
-        platform: FakePlatform(operatingSystem: 'windows')
-      ),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      fileSystem: MemoryFileSystem.test(),
-      featureFlags: featureFlags,
-    ).devices, hasLength(2));
-  });
-
-  testWithoutContext('WindowsDevices ignores the timeout provided to discoverDevices', () async {
-    final WindowsDevices windowsDevices = WindowsDevices(
-      windowsWorkflow: WindowsWorkflow(
-        featureFlags: TestFeatureFlags(isWindowsEnabled: true),
-        platform: FakePlatform(operatingSystem: 'windows')
-      ),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      fileSystem: MemoryFileSystem.test(),
-      featureFlags: TestFeatureFlags(isWindowsEnabled: true),
+  test('WindowsDevices does not list devices if the workflow is unsupported', () async {
+    expect(
+      await WindowsDevices(
+        context: _windowsDevicesContext(
+          featureFlags: TestFeatureFlags(),
+          windowsWorkflow: WindowsWorkflow(
+            featureFlags: TestFeatureFlags(),
+            platform: FakePlatform(operatingSystem: 'windows'),
+          ),
+        ),
+      ).devices(),
+      <Device>[],
     );
-    // Timeout ignored.
-    final List<Device> devices = await windowsDevices.discoverDevices(timeout: const Duration(seconds: 10));
-    expect(devices, hasLength(1));
   });
 
-  testWithoutContext('isSupportedForProject is true with editable host app', () async {
+  test('WindowsDevices lists a devices if the workflow is supported', () async {
+    expect(
+      await WindowsDevices(
+        context: _windowsDevicesContext(
+          featureFlags: TestFeatureFlags(isWindowsEnabled: true),
+          windowsWorkflow: WindowsWorkflow(
+            featureFlags: TestFeatureFlags(isWindowsEnabled: true),
+            platform: FakePlatform(operatingSystem: 'windows'),
+          ),
+        ),
+      ).devices(),
+      hasLength(1),
+    );
+  });
+
+  test('isSupportedForProject is true with editable host app', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     final WindowsDevice windowsDevice = setUpWindowsDevice(fileSystem: fileSystem);
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     fileSystem.directory('windows').createSync();
     fileSystem.file(fileSystem.path.join('windows', 'CMakeLists.txt')).createSync();
     final FlutterProject flutterProject = setUpFlutterProject(fileSystem.currentDirectory);
@@ -130,72 +85,182 @@ void main() {
     expect(windowsDevice.isSupportedForProject(flutterProject), true);
   });
 
-  testWithoutContext('isSupportedForProject is false with no host app', () async {
+  test('isSupportedForProject is false with no host app', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     final WindowsDevice windowsDevice = setUpWindowsDevice(fileSystem: fileSystem);
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     final FlutterProject flutterProject = setUpFlutterProject(fileSystem.currentDirectory);
 
     expect(windowsDevice.isSupportedForProject(flutterProject), false);
   });
 
-  testWithoutContext('isSupportedForProject is false with no build file', () async {
+  test('isSupportedForProject is false with no build file', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     final WindowsDevice windowsDevice = setUpWindowsDevice(fileSystem: fileSystem);
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     fileSystem.directory('windows').createSync();
     final FlutterProject flutterProject = setUpFlutterProject(fileSystem.currentDirectory);
 
     expect(windowsDevice.isSupportedForProject(flutterProject), false);
   });
 
-  testWithoutContext('executablePathForDevice uses the correct package executable', () async {
+  test('executablePathForDevice uses the correct package executable', () async {
     final WindowsDevice windowsDevice = setUpWindowsDevice();
-    final FakeWindowsApp fakeApp = FakeWindowsApp();
+    final fakeApp = FakeWindowsApp();
 
-    expect(windowsDevice.executablePathForDevice(fakeApp, BuildMode.debug), 'debug/executable');
-    expect(windowsDevice.executablePathForDevice(fakeApp, BuildMode.profile), 'profile/executable');
-    expect(windowsDevice.executablePathForDevice(fakeApp, BuildMode.release), 'release/executable');
+    expect(windowsDevice.executablePathForDevice(fakeApp, BuildInfo.debug), 'debug/executable');
+    expect(windowsDevice.executablePathForDevice(fakeApp, BuildInfo.profile), 'profile/executable');
+    expect(windowsDevice.executablePathForDevice(fakeApp, BuildInfo.release), 'release/executable');
+  });
+
+  group('WindowsDevice.buildForDevice', () {
+    late MemoryFileSystem fileSystem;
+
+    setUp(() {
+      fileSystem = MemoryFileSystem.test(style: FileSystemStyle.windows);
+    });
+
+    test('sends timing events to analytics', () async {
+      fileSystem.file('pubspec.yaml').createSync();
+      writePackageConfigFiles(directory: fileSystem.currentDirectory, mainLibName: 'my_app');
+      fileSystem
+          .file(fileSystem.path.join('windows', 'CMakeLists.txt'))
+          .createSync(recursive: true);
+      const vsPath = r'C:\Program Files (x86)\Microsoft Visual Studio\2019\Community';
+      const cmakePath =
+          '$vsPath'
+          r'\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe';
+      const vswherePath = r'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe';
+      final FakeAnalytics fakeAnalytics = getInitializedFakeAnalyticsInstance(
+        fs: fileSystem,
+        fakeFlutterVersion: FakeFlutterVersion(),
+      );
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: const <String>[
+            vswherePath,
+            '-format',
+            'json',
+            '-products',
+            '*',
+            '-utf8',
+            '-latest',
+            '-version',
+            '16',
+            '-requires',
+            'Microsoft.VisualStudio.Workload.NativeDesktop',
+            'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            'Microsoft.VisualStudio.Component.VC.CMake.Project',
+          ],
+          stdout:
+              '[{"installationPath": ${jsonEncode(vsPath)}, "installationVersion": "16.11.0.0", "displayName": "Visual Studio Community 2019", "catalog": {"productDisplayVersion": "16.11.0"}}]',
+        ),
+        const FakeCommand(
+          command: <String>[
+            cmakePath,
+            '-S',
+            r'C:\windows',
+            '-B',
+            r'C:\build\windows\x64',
+            '-G',
+            'Visual Studio 16 2019',
+            '-A',
+            'x64',
+            '-DFLUTTER_TARGET_PLATFORM=windows-x64',
+          ],
+        ),
+        const FakeCommand(
+          command: <String>[
+            cmakePath,
+            '--build',
+            r'C:\build\windows\x64',
+            '--config',
+            'Debug',
+            '--target',
+            'INSTALL',
+          ],
+        ),
+      ]);
+      final device = WindowsDevice(
+        context: _windowsDevicesContext(
+          analytics: fakeAnalytics,
+          cache: Cache.test(processManager: FakeProcessManager.any(), flutterRoot: r'C:\flutter'),
+          fs: fileSystem,
+          platform: FakePlatform(
+            operatingSystem: 'windows',
+            environment: <String, String>{
+              'PROGRAMFILES(X86)': r'C:\Program Files (x86)\',
+              'FLUTTER_ROOT': r'C:\flutter',
+            },
+          ),
+          processManager: processManager,
+        ),
+      );
+
+      await device.buildForDevice(buildInfo: BuildInfo.debug);
+
+      expect(processManager.hasRemainingExpectations, isFalse);
+      expect(
+        analyticsTimingEventExists(
+          sentEvents: fakeAnalytics.sentEvents,
+          workflow: 'build',
+          variableName: 'windows-cmake-generation',
+        ),
+        true,
+      );
+      expect(
+        analyticsTimingEventExists(
+          sentEvents: fakeAnalytics.sentEvents,
+          workflow: 'build',
+          variableName: 'windows-cmake-build',
+        ),
+        true,
+      );
+    });
   });
 }
 
 FlutterProject setUpFlutterProject(Directory directory) {
-  final FlutterProjectFactory flutterProjectFactory = FlutterProjectFactory(
+  final flutterProjectFactory = FlutterProjectFactory(
     fileSystem: directory.fileSystem,
     logger: BufferLogger.test(),
+    config: FakeConfig(),
   );
   return flutterProjectFactory.fromDirectory(directory);
 }
 
 WindowsDevice setUpWindowsDevice({
-  FileSystem fileSystem,
-  Logger logger,
-  ProcessManager processManager,
+  FileSystem? fileSystem,
+  Logger? logger,
+  ProcessManager? processManager,
 }) {
   return WindowsDevice(
-    fileSystem: fileSystem ?? MemoryFileSystem.test(),
-    logger: logger ?? BufferLogger.test(),
-    processManager: processManager ?? FakeProcessManager.any(),
-    operatingSystemUtils: FakeOperatingSystemUtils(),
+    context: _windowsDevicesContext(fs: fileSystem, logger: logger, processManager: processManager),
   );
 }
 
-WindowsUWPDevice setUpWindowsUwpDevice({
-  FileSystem fileSystem,
-  Logger logger,
-  ProcessManager processManager,
-}) {
-  return WindowsUWPDevice(
-    fileSystem: fileSystem ?? MemoryFileSystem.test(),
-    logger: logger ?? BufferLogger.test(),
-    processManager: processManager ?? FakeProcessManager.any(),
-    operatingSystemUtils: FakeOperatingSystemUtils(),
-  );
-}
+TestDesktopDevicesContext _windowsDevicesContext({
+  Analytics analytics = const NoOpAnalytics(),
+  Cache? cache,
+  FeatureFlags? featureFlags,
+  FileSystem? fs,
+  Logger? logger,
+  Platform? platform,
+  ProcessManager? processManager,
+  WindowsWorkflow? windowsWorkflow,
+}) => TestDesktopDevicesContext(
+  analytics: analytics,
+  cache: cache,
+  featureFlags: featureFlags ?? TestFeatureFlags(isWindowsEnabled: true),
+  fs: fs,
+  logger: logger,
+  platform: platform ?? FakePlatform(operatingSystem: 'windows'),
+  processManager: processManager,
+  windowsWorkflow: windowsWorkflow,
+);
 
 class FakeWindowsApp extends Fake implements WindowsApp {
   @override
-  String executable(BuildMode buildMode) => '${buildMode.name}/executable';
+  String executable(BuildMode buildMode, TargetPlatform targetPlatform, [String? flavor]) =>
+      '${buildMode.cliName}/executable';
 }

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -36,15 +37,10 @@ void main() {
     expect(find.text('Footer'), findsOneWidget);
   });
 
-  testWidgets('Shows long dividers in edge-to-edge section part 1',
-      (WidgetTester tester) async {
+  testWidgets('Shows long dividers in edge-to-edge section part 1', (WidgetTester tester) async {
     await tester.pumpWidget(
       CupertinoApp(
-        home: Center(
-          child: CupertinoFormSection(
-            children: <Widget>[CupertinoTextFormFieldRow()],
-          ),
-        ),
+        home: Center(child: CupertinoFormSection(children: <Widget>[CupertinoTextFormFieldRow()])),
       ),
     );
 
@@ -54,16 +50,12 @@ void main() {
     expect(childrenColumn.children.length, 3);
   });
 
-  testWidgets('Shows long dividers in edge-to-edge section part 2',
-      (WidgetTester tester) async {
+  testWidgets('Shows long dividers in edge-to-edge section part 2', (WidgetTester tester) async {
     await tester.pumpWidget(
       CupertinoApp(
         home: Center(
           child: CupertinoFormSection(
-            children: <Widget>[
-              CupertinoTextFormFieldRow(),
-              CupertinoTextFormFieldRow()
-            ],
+            children: <Widget>[CupertinoTextFormFieldRow(), CupertinoTextFormFieldRow()],
           ),
         ),
       ),
@@ -76,14 +68,13 @@ void main() {
     expect(childrenColumn.children.length, 5);
   });
 
-  testWidgets('Does not show long dividers in insetGrouped section part 1',
-      (WidgetTester tester) async {
+  testWidgets('Does not show long dividers in insetGrouped section part 1', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       CupertinoApp(
         home: Center(
-          child: CupertinoFormSection.insetGrouped(
-            children: <Widget>[CupertinoTextFormFieldRow()],
-          ),
+          child: CupertinoFormSection.insetGrouped(children: <Widget>[CupertinoTextFormFieldRow()]),
         ),
       ),
     );
@@ -95,17 +86,15 @@ void main() {
     expect(childrenColumn.children.length, 1);
   });
 
-  testWidgets('Does not show long dividers in insetGrouped section part 2',
-      (WidgetTester tester) async {
+  testWidgets('Does not show long dividers in insetGrouped section part 2', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       CupertinoApp(
         restorationScopeId: 'App',
         home: Center(
           child: CupertinoFormSection.insetGrouped(
-            children: <Widget>[
-              CupertinoTextFormFieldRow(),
-              CupertinoTextFormFieldRow()
-            ],
+            children: <Widget>[CupertinoTextFormFieldRow(), CupertinoTextFormFieldRow()],
           ),
         ),
       ),
@@ -127,48 +116,116 @@ void main() {
         child: MediaQuery(
           data: const MediaQueryData(),
           child: CupertinoFormSection(
-            children: <Widget>[CupertinoTextFormFieldRow()],
             backgroundColor: backgroundColor,
+            children: <Widget>[CupertinoTextFormFieldRow()],
           ),
         ),
       ),
     );
 
-    final DecoratedBox decoratedBox =
-        tester.widget(find.byType(DecoratedBox).first);
-    final BoxDecoration boxDecoration =
-        decoratedBox.decoration as BoxDecoration;
+    final DecoratedBox decoratedBox = tester.widget(find.byType(DecoratedBox).first);
+    final boxDecoration = decoratedBox.decoration as BoxDecoration;
     expect(boxDecoration.color, backgroundColor);
   });
 
-  testWidgets('Setting clipBehavior clips children section',
-      (WidgetTester tester) async {
+  testWidgets('Setting clipBehavior clips children section', (WidgetTester tester) async {
     await tester.pumpWidget(
       CupertinoApp(
         home: Center(
           child: CupertinoFormSection(
-            children: <Widget>[CupertinoTextFormFieldRow()],
             clipBehavior: Clip.antiAlias,
+            children: <Widget>[CupertinoTextFormFieldRow()],
           ),
         ),
       ),
     );
 
-    expect(find.byType(ClipRRect), findsOneWidget);
+    expect(find.byType(ClipRSuperellipse), findsOneWidget);
   });
 
-  testWidgets('Not setting clipBehavior does not clip children section',
-      (WidgetTester tester) async {
+  testWidgets('Not setting clipBehavior does not produce a RenderClipRSuperellipse object', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Center(child: CupertinoFormSection(children: <Widget>[CupertinoTextFormFieldRow()])),
+      ),
+    );
+
+    final Iterable<RenderClipRSuperellipse> renderClips = tester.allRenderObjects
+        .whereType<RenderClipRSuperellipse>();
+    expect(renderClips, isEmpty);
+  });
+
+  testWidgets('Does not double up padding on header', (WidgetTester tester) async {
+    const Widget header = Text('Header');
+
     await tester.pumpWidget(
       CupertinoApp(
         home: Center(
           child: CupertinoFormSection(
+            header: header,
             children: <Widget>[CupertinoTextFormFieldRow()],
           ),
         ),
       ),
     );
 
-    expect(find.byType(ClipRRect), findsNothing);
+    expect(tester.getTopLeft(find.byWidget(header)), const Offset(20, 22));
+  });
+
+  testWidgets('Does not double up padding on footer', (WidgetTester tester) async {
+    const Widget footer = Text('Footer');
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: CupertinoFormSection(
+            footer: footer,
+            children: <Widget>[CupertinoTextFormFieldRow()],
+          ),
+        ),
+      ),
+    );
+
+    expect(
+      tester.getTopLeft(find.byWidget(footer)),
+      offsetMoreOrLessEquals(const Offset(20, 65), epsilon: 1),
+    );
+  });
+
+  testWidgets('Sets custom margin', (WidgetTester tester) async {
+    final Widget child = CupertinoTextFormFieldRow();
+
+    const double margin = 35;
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: CupertinoFormSection(
+            margin: const EdgeInsets.all(margin),
+            children: <Widget>[child],
+          ),
+        ),
+      ),
+    );
+
+    expect(
+      tester.getTopLeft(find.byWidget(child)),
+      offsetMoreOrLessEquals(const Offset(margin, 22 + margin), epsilon: 1),
+    );
+  });
+
+  testWidgets('CupertinoFormSection does not crash at zero area', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: SizedBox.shrink(
+            child: CupertinoFormSection(children: const <Widget>[Text('X'), Text('Y')]),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(CupertinoFormSection)), Size.zero);
   });
 }

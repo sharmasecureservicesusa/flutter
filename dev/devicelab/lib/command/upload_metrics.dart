@@ -4,14 +4,19 @@
 
 import 'package:args/command_runner.dart';
 
-import '../framework/cocoon.dart';
+import '../framework/metrics_center.dart';
 
 class UploadMetricsCommand extends Command<void> {
   UploadMetricsCommand() {
     argParser.addOption('results-file', help: 'Test results JSON to upload to Cocoon.');
+    argParser.addOption('commit-time', help: 'Commit time in UNIX timestamp');
     argParser.addOption(
-      'service-account-token-file',
-      help: 'Authentication token for uploading results.',
+      'task-name',
+      help: '[Flutter infrastructure] Name of the task being run on.',
+    );
+    argParser.addOption(
+      'benchmark-tags',
+      help: '[Flutter infrastructure] Benchmark tags to surface on Skia Perf',
     );
   }
 
@@ -19,14 +24,19 @@ class UploadMetricsCommand extends Command<void> {
   String get name => 'upload-metrics';
 
   @override
-  String get description => '[Flutter infrastructure] Upload metrics data to Cocoon';
+  String get description => '[Flutter infrastructure] Upload results data to Cocoon/Skia Perf';
 
   @override
   Future<void> run() async {
-    final String resultsPath = argResults['results-file'] as String;
-    final String serviceAccountTokenFile = argResults['service-account-token-file'] as String;
+    final resultsPath = argResults!['results-file'] as String?;
+    final commitTime = argResults!['commit-time'] as String?;
+    final taskName = argResults!['task-name'] as String?;
+    final benchmarkTags = argResults!['benchmark-tags'] as String?;
 
-    final Cocoon cocoon = Cocoon(serviceAccountTokenPath: serviceAccountTokenFile);
-    return cocoon.sendResultsPath(resultsPath);
+    // Upload metrics to skia perf from test runner when `resultsPath` is specified.
+    if (resultsPath != null) {
+      await uploadToSkiaPerf(resultsPath, commitTime, taskName, benchmarkTags);
+      print('Successfully uploaded metrics to skia perf');
+    }
   }
 }

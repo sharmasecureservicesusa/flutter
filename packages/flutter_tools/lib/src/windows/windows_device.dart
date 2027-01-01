@@ -2,49 +2,50 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
+import 'dart:async';
 
-import 'package:meta/meta.dart';
-import 'package:process/process.dart';
-
-import '../application_package.dart';
 import '../base/file_system.dart';
-import '../base/logger.dart';
 import '../base/os.dart';
 import '../build_info.dart';
 import '../desktop_device.dart';
 import '../device.dart';
-import '../features.dart';
 import '../project.dart';
 import 'application_package.dart';
 import 'build_windows.dart';
 import 'windows_workflow.dart';
 
+/// Dependencies required by [WindowsDevice].
+abstract interface class WindowsDeviceContext
+    implements BuildWindowsContext, DesktopDeviceContext, FlutterProjectFactoryProvider {}
+
+/// Dependencies required by [WindowsDevices].
+abstract interface class WindowsDevicesContext
+    implements WindowsDeviceContext, WindowsWorkflowProvider {}
+
 /// A device that represents a desktop Windows target.
-class WindowsDevice extends DesktopDevice {
-  WindowsDevice({
-    @required ProcessManager processManager,
-    @required Logger logger,
-    @required FileSystem fileSystem,
-    @required OperatingSystemUtils operatingSystemUtils,
-  }) : super(
-      'windows',
-      platformType: PlatformType.windows,
-      ephemeral: false,
-      processManager: processManager,
-      logger: logger,
-      fileSystem: fileSystem,
-      operatingSystemUtils: operatingSystemUtils,
-  );
+class WindowsDevice extends DesktopDevice<WindowsDeviceContext> {
+  WindowsDevice({required super.context})
+    : super('windows', platformType: PlatformType.windows, ephemeral: false);
 
   @override
-  bool isSupported() => true;
+  Future<bool> isSupported() async => true;
+
+  @override
+  bool get supportsFlavors => true;
 
   @override
   String get name => 'Windows';
 
   @override
-  Future<TargetPlatform> get targetPlatform async => TargetPlatform.windows_x64;
+  Future<TargetPlatform> get targetPlatform async => _targetPlatform;
+
+  TargetPlatform get _targetPlatform => switch (context.os.hostPlatform) {
+    HostPlatform.windows_arm64 => TargetPlatform.windows_arm64,
+    _ => TargetPlatform.windows_x64,
+  };
+
+  @override
+  Future<CpuArch> get cpuArch async => context.os.hostPlatform.cpuArch;
 
   @override
   bool isSupportedForProject(FlutterProject flutterProject) {
@@ -52,128 +53,52 @@ class WindowsDevice extends DesktopDevice {
   }
 
   @override
-  Future<void> buildForDevice(
-    covariant WindowsApp package, {
-    String mainPath,
-    BuildInfo buildInfo,
+  Future<void> buildForDevice({
+    String? mainPath,
+    required BuildInfo buildInfo,
+    bool usingCISystem = false,
   }) async {
+    final WindowsDeviceContext(:FileSystem fs, :FlutterProjectFactory projectFactory) = context;
     await buildWindows(
-      FlutterProject.current().windows,
+      projectFactory.fromDirectory(fs.currentDirectory).windows,
       buildInfo,
+      _targetPlatform,
+      context: context,
       target: mainPath,
     );
   }
 
   @override
-  String executablePathForDevice(covariant WindowsApp package, BuildMode buildMode) {
-    return package.executable(buildMode);
-  }
-}
-
-// A device that represents a desktop Windows UWP target.
-class WindowsUWPDevice extends DesktopDevice {
-  WindowsUWPDevice({
-    @required ProcessManager processManager,
-    @required Logger logger,
-    @required FileSystem fileSystem,
-    @required OperatingSystemUtils operatingSystemUtils,
-  }) : super(
-      'winuwp',
-      platformType: PlatformType.windows,
-      ephemeral: false,
-      processManager: processManager,
-      logger: logger,
-      fileSystem: fileSystem,
-      operatingSystemUtils: operatingSystemUtils,
-  );
-
-  @override
-  bool isSupported() => true;
-
-  @override
-  String get name => 'Windows (UWP)';
-
-  @override
-  Future<TargetPlatform> get targetPlatform async => TargetPlatform.windows_uwp_x64;
-
-  @override
-  bool isSupportedForProject(FlutterProject flutterProject) {
-    // TODO(flutter): update with detection once FlutterProject knows
-    // about the UWP structure.
-    return true;
-  }
-
-  @override
-  Future<void> buildForDevice(
-    covariant WindowsApp package, {
-    String mainPath,
-    BuildInfo buildInfo,
-  }) async {
-    await buildWindowsUwp(
-      FlutterProject.current().windowsUwp,
-      buildInfo,
-      target: mainPath,
-    );
-  }
-
-  @override
-  String executablePathForDevice(ApplicationPackage package, BuildMode buildMode) {
-    // TODO(flutter): update once application package factory knows about UWP bundle.
-    throw UnsupportedError('Windows UWP device not implemented.');
+  String executablePathForDevice(covariant WindowsApp package, BuildInfo buildInfo) {
+    return package.executable(buildInfo.mode, _targetPlatform, buildInfo.flavor);
   }
 }
 
 class WindowsDevices extends PollingDeviceDiscovery {
-  WindowsDevices({
-    @required ProcessManager processManager,
-    @required Logger logger,
-    @required FileSystem fileSystem,
-    @required OperatingSystemUtils operatingSystemUtils,
-    @required WindowsWorkflow windowsWorkflow,
-    @required FeatureFlags featureFlags,
-  }) : _fileSystem = fileSystem,
-      _logger = logger,
-      _processManager = processManager,
-      _operatingSystemUtils = operatingSystemUtils,
-      _windowsWorkflow = windowsWorkflow,
-      _featureFlags = featureFlags,
-      super('windows devices');
+  WindowsDevices({required this._context}) : super('windows devices');
 
-  final FileSystem _fileSystem;
-  final Logger _logger;
-  final ProcessManager _processManager;
-  final OperatingSystemUtils _operatingSystemUtils;
-  final WindowsWorkflow _windowsWorkflow;
-  final FeatureFlags _featureFlags;
+  final WindowsDevicesContext _context;
 
   @override
-  bool get supportsPlatform => _windowsWorkflow.appliesToHostPlatform;
+  bool get supportsPlatform => _context.windowsWorkflow.appliesToHostPlatform;
 
   @override
-  bool get canListAnything => _windowsWorkflow.canListDevices;
+  bool get canListAnything => _context.windowsWorkflow.canListDevices;
 
   @override
-  Future<List<Device>> pollingGetDevices({ Duration timeout }) async {
+  Future<List<Device>> pollingGetDevices({
+    Duration? timeout,
+    bool forWirelessDiscovery = false,
+  }) async {
     if (!canListAnything) {
       return const <Device>[];
     }
-    return <Device>[
-      WindowsDevice(
-        fileSystem: _fileSystem,
-        logger: _logger,
-        processManager: _processManager,
-        operatingSystemUtils: _operatingSystemUtils,
-      ),
-      if (_featureFlags.isWindowsUwpEnabled)
-        WindowsUWPDevice(
-          fileSystem: _fileSystem,
-          logger: _logger,
-          processManager: _processManager,
-          operatingSystemUtils: _operatingSystemUtils,
-        )
-    ];
+    return <Device>[WindowsDevice(context: _context)];
   }
 
   @override
   Future<List<String>> getDiagnostics() async => const <String>[];
+
+  @override
+  List<String> get wellKnownIds => const <String>['windows'];
 }

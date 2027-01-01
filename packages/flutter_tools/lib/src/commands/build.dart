@@ -2,47 +2,101 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
+import 'package:flutter_tools_core/flutter_tools_core.dart' hide BuildMode;
 import 'package:meta/meta.dart';
 
+import '../artifacts.dart';
+import '../base/common.dart' show throwToolExit;
+import '../base/config.dart';
+import '../base/file_system.dart';
+import '../base/logger.dart';
 import '../build_info.dart';
-import '../commands/build_linux.dart';
-import '../commands/build_macos.dart';
-import '../commands/build_windows.dart';
-import '../globals.dart' as globals;
+import '../build_system/targets/extension.dart';
+import '../cache.dart';
+import '../experimental/extension_artifact_manager.dart';
+import '../experimental/extension_build_manager.dart';
 import '../runner/flutter_command.dart';
+import '../runner/flutter_command_runner.dart' show FlutterGlobalOptions;
 import 'build_aar.dart';
 import 'build_apk.dart';
 import 'build_appbundle.dart';
 import 'build_bundle.dart';
-import 'build_fuchsia.dart';
 import 'build_ios.dart';
 import 'build_ios_framework.dart';
+import 'build_linux.dart';
+import 'build_macos.dart';
+import 'build_macos_framework.dart';
+import 'build_swift_package.dart';
 import 'build_web.dart';
-import 'build_winuwp.dart';
+import 'build_windows.dart';
+import 'darwin_add_to_app.dart';
 
-class BuildCommand extends FlutterCommand {
-  BuildCommand({ bool verboseHelp = false }) {
-    addSubcommand(BuildAarCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildApkCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildAppBundleCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildIOSCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildIOSFrameworkCommand(
-      buildSystem: globals.buildSystem,
-      verboseHelp: verboseHelp,
-    ));
-    addSubcommand(BuildIOSArchiveCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildBundleCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildWebCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildMacosCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildLinuxCommand(
-      operatingSystemUtils: globals.os,
-      verboseHelp: verboseHelp
-    ));
-    addSubcommand(BuildWindowsCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildWindowsUwpCommand(verboseHelp: verboseHelp));
-    addSubcommand(BuildFuchsiaCommand(verboseHelp: verboseHelp));
+/// Dependencies required by [BuildCommand] and all of its subcommands.
+abstract interface class BuildCommandContext
+    implements
+        BuildAarCommandContext,
+        BuildApkCommandContext,
+        BuildAppBundleCommandContext,
+        BuildBundleCommandContext,
+        BuildFrameworkCommandContext,
+        BuildIOSCommandContext,
+        BuildLinuxCommandContext,
+        BuildMacosCommandContext,
+        BuildSwiftPackageContext,
+        BuildWebCommandContext,
+        BuildWindowsCommandContext,
+        ExtensionBuildSubCommandContext {}
+
+class BuildCommand extends FlutterCommand<BuildCommandContext> {
+  BuildCommand({required super.context, super.verboseHelp = false}) {
+    final codesign = DarwinAddToAppCodesigning.fromContexts(
+      appleContext: context.appleContext,
+      toolContext: context.toolContext,
+    );
+    _addSubcommand(BuildAarCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildApkCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildAppBundleCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildIOSCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(
+      BuildIOSFrameworkCommand(codesign: codesign, context: context, verboseHelp: verboseHelp),
+    );
+    _addSubcommand(
+      BuildMacOSFrameworkCommand(codesign: codesign, context: context, verboseHelp: verboseHelp),
+    );
+    _addSubcommand(
+      BuildSwiftPackage(codesign: codesign, context: context, verboseHelp: verboseHelp),
+    );
+
+    _addSubcommand(BuildIOSArchiveCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildBundleCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildWebCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildMacosCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildLinuxCommand(context: context, verboseHelp: verboseHelp));
+    _addSubcommand(BuildWindowsCommand(context: context, verboseHelp: verboseHelp));
+  }
+
+  @override
+  Future<void> initializeDynamicOptions() async {
+    final ExtensionBuildManager extensionBuildManager = context.extensionBuildManager;
+    final List<ExtensionBuildTarget> targets = await extensionBuildManager.getBuildTargets();
+    for (final target in targets) {
+      if (!subcommands.containsKey(target.name)) {
+        _addSubcommand(
+          ExtensionBuildSubCommand(target: target, context: context, verboseHelp: verboseHelp),
+        );
+      } else {
+        final String extensionName = extensionBuildManager.extensionNameForBuildTarget(target.name);
+        context.logger.printWarning(
+          'Skipping custom build target "${target.name}" from extension "$extensionName" because a subcommand with that name already exists.',
+        );
+      }
+    }
+  }
+
+  void _addSubcommand(BuildSubCommand<PubAndToolingCommandContext> command) {
+    if (command.supported) {
+      addSubcommand(command);
+    }
   }
 
   @override
@@ -52,35 +106,122 @@ class BuildCommand extends FlutterCommand {
   final String description = 'Build an executable app or install bundle.';
 
   @override
-  Future<FlutterCommandResult> runCommand() async => null;
-}
-
-abstract class BuildSubCommand extends FlutterCommand {
-  BuildSubCommand() {
-    requiresPubspecYaml();
-  }
+  String get category => FlutterCommandCategory.project;
 
   @override
-  bool get reportNullSafety => true;
+  Future<FlutterCommandResult> runCommand() async => FlutterCommandResult.fail();
+}
 
-  /// Display a message describing the current null safety runtime mode
-  /// that was selected.
-  ///
-  /// This is similar to the run message in run_hot.dart
+abstract class BuildSubCommand<C extends PubAndToolingCommandContext> extends FlutterCommand<C>
+    with PubAndToolingCommandMixin<C> {
+  BuildSubCommand({required super.verboseHelp, super.outputPreferences, required super.context}) {
+    requiresPubspecYaml();
+    CommonOptions.fatalWarnings.addTo(argParser, verboseHelp: verboseHelp);
+  }
+
   @protected
-  void displayNullSafetyMode(BuildInfo buildInfo) {
-    globals.printStatus('');
-    if (buildInfo.nullSafetyMode ==  NullSafetyMode.sound) {
-      globals.printStatus('💪 Building with sound null safety 💪', emphasis: true);
-    } else {
-      globals.printStatus(
-        'Building without sound null safety',
-        emphasis: true,
+  Logger get logger => context.logger;
+
+  /// Whether this command is supported and should be shown.
+  bool get supported => true;
+}
+
+/// Dependencies required by [ExtensionBuildSubCommand].
+abstract interface class ExtensionBuildSubCommandContext
+    implements
+        ArtifactsProvider,
+        ExtensionArtifactManagerProvider,
+        ExtensionBuildManagerProvider,
+        PubAndToolingCommandContext {}
+
+/// A dynamically registered `flutter build` subcommand backed by a tool extension.
+class ExtensionBuildSubCommand extends BuildSubCommand<ExtensionBuildSubCommandContext> {
+  ExtensionBuildSubCommand({
+    required this.target,
+    required super.context,
+    required super.verboseHelp,
+  }) {
+    registerOptionBundle(const BuildModeOptionsBundle());
+    registerOptionBundle(const CommonBuildOptionsBundle());
+    registerOptionBundle(const DartCompileOptionsBundle());
+    argParser.addDescriptors(const <OptionDescriptor<Object?>>[
+      BuildInfoOptions.splitDebugInfo,
+      BuildInfoOptions.obfuscate,
+      BuildInfoOptions.extraFrontEndOptions,
+      BuildInfoOptions.extraGenSnapshotOptions,
+      BuildInfoOptions.trackWidgetCreation,
+    ], verboseHelp: verboseHelp);
+  }
+
+  /// The custom build target definition provided by the tool extension.
+  final ExtensionBuildTarget target;
+
+  @override
+  String get name => target.name;
+
+  @override
+  String get description => target.description;
+
+  @override
+  Future<FlutterCommandResult> runCommand() async {
+    final ExtensionBuildSubCommandContext(
+      :Artifacts artifacts,
+      :Cache cache,
+      :Config config,
+      :ExtensionArtifactManager? extensionArtifactManager,
+      :ExtensionBuildManager extensionBuildManager,
+      :FileSystem fs,
+    ) = context;
+    final String? targetPlatform = target.targetPlatform;
+    final Map<String, ResolvedExtensionArtifact> extensionArtifacts =
+        extensionArtifactManager != null
+        ? await extensionArtifactManager.ensureArtifactsDownloaded(
+            artifactNames: customArtifactNamesForBuildTarget(target),
+            extensionName: extensionBuildManager.extensionNameForBuildTarget(target.name),
+            targetPlatforms: targetPlatform != null ? <String>{targetPlatform} : null,
+          )
+        : const <String, ResolvedExtensionArtifact>{};
+    final Directory projectDir = fs.currentDirectory;
+    final BuildInfo buildInfo = await getBuildInfo();
+    final Directory outputDir = resolveExtensionOutputDir(
+      buildMode: buildInfo.mode,
+      buildOutputDir: projectDir.childDirectory(getBuildDirectory(config, fs)),
+      fileSystem: fs,
+      projectDir: projectDir,
+      target: target,
+    );
+    final Map<String, String> resolvedArtifacts = resolveExtensionBuildTargetArtifacts(
+      artifacts: artifacts,
+      buildMode: buildInfo.mode,
+      extensionArtifacts: extensionArtifacts,
+      target: target,
+    );
+    final String? targetDeviceId = switch (globalResults?[FlutterGlobalOptions.kDeviceIdOption]) {
+      final String id when id.isNotEmpty => id,
+      _ => null,
+    };
+
+    try {
+      await extensionBuildManager.build(
+        context: createExtensionBuildContext(
+          buildInfo: buildInfo,
+          defaultBuildName: project.manifest.buildName,
+          defaultBuildNumber: project.manifest.buildNumber,
+          fileSystem: fs,
+          flutterRoot: fs.directory(cache.flutterRoot).uri,
+          mainPath: fs.file(targetFile).absolute.path,
+          outputDir: outputDir,
+          projectDir: projectDir,
+          resolvedArtifacts: resolvedArtifacts,
+          targetDeviceId: targetDeviceId,
+          targetPlatform: target.targetPlatform,
+        ),
+        targetName: target.name,
       );
-      globals.printStatus(
-        'For more information see https://dart.dev/null-safety/unsound-null-safety',
-      );
+    } on ToolExtensionException catch (e) {
+      throwToolExit(e.message.isNotEmpty ? 'Build failed: ${e.message}' : 'Build failed.');
     }
-    globals.printStatus('');
+
+    return FlutterCommandResult.success();
   }
 }

@@ -7,7 +7,7 @@ import 'package:flutter_driver/src/extension/_extension_io.dart';
 import '../../common.dart';
 
 void main() {
-  group('test io_extension',() {
+  group('test io_extension', () {
     late Future<Map<String, dynamic>> Function(Map<String, String>) call;
 
     setUp(() {
@@ -17,8 +17,7 @@ void main() {
     });
 
     test('io_extension should throw exception', () {
-      expect(() => registerWebServiceExtension(call),
-          throwsA(isA<UnsupportedError>()));
+      expect(() => registerWebServiceExtension(call), throwsUnsupportedError);
     });
   });
 }

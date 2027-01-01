@@ -10,7 +10,7 @@ import 'package:platform/platform.dart';
 import 'common.dart';
 
 void main() {
-  FileSystem fs;
+  late FileSystem fs;
   setUp(() {
     fs = MemoryFileSystem();
     hostAgent.resetDumpDirectory();
@@ -23,29 +23,24 @@ void main() {
   group('dump directory', () {
     test('set by environment', () async {
       final Directory environmentDir = fs.directory(fs.path.join('home', 'logs'));
-      final FakePlatform fakePlatform = FakePlatform(
+      final fakePlatform = FakePlatform(
         environment: <String, String>{'FLUTTER_LOGS_DIR': environmentDir.path},
         operatingSystem: 'windows',
       );
-      final HostAgent agent = HostAgent(platform: fakePlatform, fileSystem: fs);
+      final agent = HostAgent(platform: fakePlatform, fileSystem: fs);
 
-      expect(agent.dumpDirectory.existsSync(), isTrue);
-      expect(agent.dumpDirectory.path, environmentDir.path);
+      expect(agent.dumpDirectory!.existsSync(), isTrue);
+      expect(agent.dumpDirectory!.path, environmentDir.path);
     });
 
     test('not set by environment', () async {
-      final FakePlatform fakePlatform = FakePlatform(environment: <String, String>{}, operatingSystem: 'windows');
-      final HostAgent agent = HostAgent(platform: fakePlatform, fileSystem: fs);
+      final fakePlatform = FakePlatform(
+        environment: <String, String>{},
+        operatingSystem: 'windows',
+      );
+      final agent = HostAgent(platform: fakePlatform, fileSystem: fs);
 
-      expect(agent.dumpDirectory.existsSync(), isTrue);
-    });
-
-    test('is the same between host agent instances', () async {
-      final FakePlatform fakePlatform = FakePlatform(environment: <String, String>{}, operatingSystem: 'windows');
-      final HostAgent agent1 = HostAgent(platform: fakePlatform, fileSystem: fs);
-      final HostAgent agent2 = HostAgent(platform: fakePlatform, fileSystem: fs);
-
-      expect(agent1.dumpDirectory.path, agent2.dumpDirectory.path);
+      expect(agent.dumpDirectory, null);
     });
   });
 }

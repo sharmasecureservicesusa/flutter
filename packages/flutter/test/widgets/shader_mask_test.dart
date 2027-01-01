@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+// This file is run as part of a reduced test set in CI on Mac and Windows
+// machines.
+@Tags(<String>['reduced-test-set'])
+library;
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,11 +19,10 @@ Shader createShader(Rect bounds) {
   ).createShader(bounds);
 }
 
-
 void main() {
   testWidgets('Can be constructed', (WidgetTester tester) async {
     const Widget child = SizedBox(width: 100.0, height: 100.0);
-    await tester.pumpWidget(const ShaderMask(child: child, shaderCallback: createShader));
+    await tester.pumpWidget(const ShaderMask(shaderCallback: createShader, child: child));
   });
 
   testWidgets('Bounds rect includes offset', (WidgetTester tester) async {
@@ -29,13 +33,11 @@ void main() {
     }
 
     final Widget widget = Align(
-      alignment: Alignment.center,
-      child: SizedBox(
-        width: 400.0,
-        height: 400.0,
+      child: SizedBox.square(
+        dimension: 400.0,
         child: ShaderMask(
           shaderCallback: recordShaderBounds,
-          child: const SizedBox(width: 100.0, height: 100.0),
+          child: const SizedBox.square(dimension: 100.0),
         ),
       ),
     );
@@ -44,7 +46,6 @@ void main() {
     // The shader bounds rectangle should reflect the position of the centered SizedBox.
     expect(shaderBounds, equals(const Rect.fromLTWH(0.0, 0.0, 400.0, 400.0)));
   });
-
 
   testWidgets('Bounds rect includes offset visual inspection', (WidgetTester tester) async {
     final Widget widgetBottomRight = Container(
@@ -56,16 +57,11 @@ void main() {
           alignment: Alignment.bottomRight,
           child: ShaderMask(
             shaderCallback: (Rect bounds) => const RadialGradient(
-              center: Alignment.center,
               radius: 0.05,
-              colors:  <Color>[Color(0xFFFF0000),  Color(0xFF00FF00)],
+              colors: <Color>[Color(0xFFFF0000), Color(0xFF00FF00)],
               tileMode: TileMode.mirror,
             ).createShader(bounds),
-            child: Container(
-              width: 100,
-              height: 100,
-              color: const Color(0xFFFFFFFF),
-            ),
+            child: Container(width: 100, height: 100, color: const Color(0xFFFFFFFF)),
           ),
         ),
       ),
@@ -86,16 +82,11 @@ void main() {
           alignment: Alignment.topLeft,
           child: ShaderMask(
             shaderCallback: (Rect bounds) => const RadialGradient(
-              center: Alignment.center,
               radius: 0.05,
-              colors:  <Color>[Color(0xFFFF0000),  Color(0xFF00FF00)],
+              colors: <Color>[Color(0xFFFF0000), Color(0xFF00FF00)],
               tileMode: TileMode.mirror,
             ).createShader(bounds),
-            child: Container(
-              width: 100,
-              height: 100,
-              color: const Color(0xFFFFFFFF),
-            ),
+            child: Container(width: 100, height: 100, color: const Color(0xFFFFFFFF)),
           ),
         ),
       ),
@@ -106,5 +97,24 @@ void main() {
       find.byType(RepaintBoundary),
       matchesGoldenFile('shader_mask.bounds.matches_top_left.png'),
     );
+  });
+
+  testWidgets('ShaderMask does not crash at zero area', (WidgetTester tester) async {
+    tester.view.physicalSize = Size.zero;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: ShaderMask(
+            shaderCallback: (Rect bounds) =>
+                const RadialGradient(colors: <Color>[Color(0x00000000), Color(0x00001111)])
+                    .createShader(bounds),
+            child: const Text('X'),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byType(ShaderMask)), Size.zero);
   });
 }

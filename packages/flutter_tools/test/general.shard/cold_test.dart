@@ -2,176 +2,287 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
+import 'dart:async';
 
 import 'package:file/memory.dart';
+import 'package:flutter_tools/src/artifacts.dart';
+import 'package:flutter_tools/src/base/common.dart';
+import 'package:flutter_tools/src/base/config.dart';
+import 'package:flutter_tools/src/base/dds.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
 import 'package:flutter_tools/src/base/io.dart';
+import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/build_info.dart';
+import 'package:flutter_tools/src/build_system/tools/shader_compiler.dart';
 import 'package:flutter_tools/src/compile.dart';
+import 'package:flutter_tools/src/devfs.dart';
 import 'package:flutter_tools/src/device.dart';
 import 'package:flutter_tools/src/resident_runner.dart';
 import 'package:flutter_tools/src/run_cold.dart';
 import 'package:flutter_tools/src/tracing.dart';
 import 'package:flutter_tools/src/vmservice.dart';
-import 'package:meta/meta.dart';
-import 'package:mockito/mockito.dart';
+import 'package:test/fake.dart';
 import 'package:vm_service/vm_service.dart';
 
 import '../src/common.dart';
-import '../src/context.dart';
+import '../src/fakes.dart';
+import 'resident_runner_helpers.dart' show TestFlutterDeviceContext, createColdRunner;
 
 void main() {
-  testUsingContext('Exits with code 2 when when HttpException is thrown '
-    'during VM service connection', () async {
-    final FakeResidentCompiler residentCompiler = FakeResidentCompiler();
-    final MockDevice mockDevice = MockDevice();
-    when(mockDevice.supportsHotReload).thenReturn(true);
-    when(mockDevice.supportsHotRestart).thenReturn(false);
-    when(mockDevice.targetPlatform).thenAnswer((Invocation _) async => TargetPlatform.tester);
-    when(mockDevice.sdkNameAndVersion).thenAnswer((Invocation _) async => 'Android 10');
+  test('Exits with code 2 when HttpException is thrown '
+      'during VM service connection', () async {
+    final residentCompiler = FakeResidentCompiler();
+    final device = FakeDevice()
+      ..supportsHotReload = true
+      ..supportsHotRestart = false;
 
-    final List<FlutterDevice> devices = <FlutterDevice>[
+    final devices = <FlutterDevice>[
       TestFlutterDevice(
-        device: mockDevice,
+        device: device,
         generator: residentCompiler,
-        exception: const HttpException('Connection closed before full header was received, '
-            'uri = http://127.0.0.1:63394/5ZmLv8A59xY=/ws'),
+        exception: const HttpException(
+          'Connection closed before full header was received, '
+          'uri = http://127.0.0.1:63394/5ZmLv8A59xY=/ws',
+        ),
+        vmServiceUri: Future<Uri>.value(Uri.parse('http://127.0.0.1:63394/5ZmLv8A59xY=/ws')),
       ),
     ];
 
-    final int exitCode = await ColdRunner(devices,
+    final int exitCode = await createColdRunner(
+      devices,
       debuggingOptions: DebuggingOptions.enabled(BuildInfo.debug),
       target: 'main.dart',
-    ).attach(
-      enableDevTools: false,
-    );
+    ).attach();
     expect(exitCode, 2);
   });
 
   group('cleanupAtFinish()', () {
-    MockFlutterDevice mockFlutterDeviceFactory(Device device) {
-      final MockFlutterDevice mockFlutterDevice = MockFlutterDevice();
-      when(mockFlutterDevice.device).thenReturn(device);
-      return mockFlutterDevice;
-    }
+    test('disposes each device', () async {
+      final device1 = FakeDevice();
+      final device2 = FakeDevice();
+      final flutterDevice1 = FakeFlutterDevice(device1);
+      final flutterDevice2 = FakeFlutterDevice(device2);
 
-    testUsingContext('disposes each device', () async {
-      final MockDevice mockDevice1 = MockDevice();
-      final MockDevice mockDevice2 = MockDevice();
-      final MockFlutterDevice mockFlutterDevice1 = mockFlutterDeviceFactory(mockDevice1);
-      final MockFlutterDevice mockFlutterDevice2 = mockFlutterDeviceFactory(mockDevice2);
+      final devices = <FlutterDevice>[flutterDevice1, flutterDevice2];
 
-      final List<FlutterDevice> devices = <FlutterDevice>[mockFlutterDevice1, mockFlutterDevice2];
-
-      await ColdRunner(devices,
+      await createColdRunner(
+        devices,
         debuggingOptions: DebuggingOptions.enabled(BuildInfo.debug),
         target: 'main.dart',
       ).cleanupAtFinish();
 
-      verify(mockDevice1.dispose());
-      expect(mockFlutterDevice1.stopEchoingDeviceLogCount, 1);
-      verify(mockDevice2.dispose());
-      expect(mockFlutterDevice2.stopEchoingDeviceLogCount, 1);
+      expect(flutterDevice1.stopEchoingDeviceLogCount, 1);
+      expect(flutterDevice2.stopEchoingDeviceLogCount, 1);
+      expect(flutterDevice1.wasDisposed, true);
+      expect(flutterDevice2.wasDisposed, true);
+    });
+  });
+
+  group('cold restart', () {
+    test('supportsRestart and reloadIsRestart delegate to FlutterDevice.supportsRestart', () {
+      final fs = MemoryFileSystem.test();
+      final toolContext = FakeToolContext(
+        cache: FakeCache(fileSystem: fs, flutterRoot: '/flutter'),
+        fs: fs,
+      );
+      final nativeDevice = FakeFlutterDevice(FakeDevice());
+      final coldRestartDevice = FakeFlutterDevice(FakeDevice())..canRestart = true;
+
+      final ColdRunner nativeRunner = createColdRunner(
+        <FlutterDevice>[nativeDevice],
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        target: 'main.dart',
+        toolContext: toolContext,
+      );
+      expect(nativeRunner.supportsRestart, false);
+      expect(nativeRunner.reloadIsRestart, false);
+
+      final ColdRunner coldRestartRunner = createColdRunner(
+        <FlutterDevice>[coldRestartDevice],
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        target: 'main.dart',
+        toolContext: toolContext,
+      );
+      expect(coldRestartRunner.supportsRestart, true);
+      expect(coldRestartRunner.reloadIsRestart, true);
+
+      final ColdRunner mixedRunner = createColdRunner(
+        <FlutterDevice>[nativeDevice, coldRestartDevice],
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        target: 'main.dart',
+        toolContext: toolContext,
+      );
+      expect(mixedRunner.supportsRestart, false);
+    });
+
+    test('restart invokes performRestart and handles ToolExit, Exception, and null', () async {
+      final fs = MemoryFileSystem.test();
+      final logger = BufferLogger.test();
+      final flutterDevice = FakeFlutterDevice(FakeDevice())..canRestart = true;
+      final ColdRunner runner = createColdRunner(
+        <FlutterDevice>[flutterDevice],
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        stayResident: false,
+        target: 'main.dart',
+        toolContext: FakeToolContext(
+          cache: FakeCache(fileSystem: fs, flutterRoot: '/flutter'),
+          fs: fs,
+          logger: logger,
+        ),
+      );
+
+      final OperationResult okResult = await runner.restart(fullRestart: true);
+      expect(okResult.isOk, true);
+      expect(flutterDevice.performRestartCount, 1);
+      expect(logger.statusText, contains('Restarted application in'));
+
+      flutterDevice.onPerformRestart = () => throwToolExit('compile failed');
+      final OperationResult compileFailure = await runner.restart(fullRestart: true);
+      expect(compileFailure.code, 1);
+      expect(compileFailure.message, 'Failed to recompile application.');
+      expect(compileFailure.fatal, false);
+
+      flutterDevice.onPerformRestart = () => throw Exception('wip disconnected');
+      final OperationResult fatalFailure = await runner.restart(fullRestart: true);
+      expect(fatalFailure.code, 1);
+      expect(fatalFailure.message, contains('wip disconnected'));
+      expect(fatalFailure.fatal, true);
+
+      flutterDevice.onPerformRestart = () => false;
+      final OperationResult noClientsResult = await runner.restart(fullRestart: true);
+      expect(noClientsResult.isOk, true);
+      expect(noClientsResult.noClientsConnected, true);
+      expect(logger.statusText, contains(kNoClientConnectedMessage));
+
+      flutterDevice.onPerformRestart = () => null;
+      await expectLater(runner.restart(fullRestart: true), throwsA(isA<StateError>()));
+    });
+
+    test('run completes connectionInfoCompleter when defersServiceProtocolConnection without service protocol', () async {
+      final fs = MemoryFileSystem.test();
+      final flutterDevice = FakeFlutterDevice(FakeDevice())..defersServiceProtocolConnection = true;
+      final ColdRunner runner = createColdRunner(
+        <FlutterDevice>[flutterDevice],
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        stayResident: false,
+        target: 'main.dart',
+        toolContext: FakeToolContext(
+          cache: FakeCache(fileSystem: fs, flutterRoot: '/flutter'),
+          fs: fs,
+        ),
+      );
+      final connectionInfoCompleter = Completer<DebugConnectionInfo>();
+
+      final int exitCode = await runner.run(connectionInfoCompleter: connectionInfoCompleter);
+
+      expect(exitCode, 0);
+      expect(connectionInfoCompleter.isCompleted, true);
     });
   });
 
   group('cold run', () {
-    MemoryFileSystem memoryFileSystem;
-    FakePlatform fakePlatform;
+    late MemoryFileSystem memoryFileSystem;
+    late FakePlatform fakePlatform;
+
     setUp(() {
       memoryFileSystem = MemoryFileSystem();
       fakePlatform = FakePlatform(environment: <String, String>{});
     });
 
-    testUsingContext('calls runCold on attached device', () async {
-      final MockDevice mockDevice = MockDevice();
-      final MockFlutterDevice mockFlutterDevice = MockFlutterDevice();
-      when(mockFlutterDevice.device).thenReturn(mockDevice);
-      when(mockFlutterDevice.runCold(
-          coldRunner: anyNamed('coldRunner'),
-          route: anyNamed('route')
-      )).thenAnswer((Invocation invocation) => Future<int>.value(1));
-      final List<FlutterDevice> devices = <FlutterDevice>[mockFlutterDevice];
+    test('calls runCold on attached device', () async {
+      final device = FakeDevice();
+      final flutterDevice = FakeFlutterDevice(device)..runColdCode = 1;
+      final devices = <FlutterDevice>[flutterDevice];
       final File applicationBinary = MemoryFileSystem.test().file('binary');
-      final int result = await ColdRunner(
+      final int result = await createColdRunner(
         devices,
         applicationBinary: applicationBinary,
         debuggingOptions: DebuggingOptions.enabled(BuildInfo.debug),
         target: 'main.dart',
-      ).run(
-        enableDevTools: false,
-      );
+      ).run();
 
       expect(result, 1);
-      verify(mockFlutterDevice.runCold(
-          coldRunner: anyNamed('coldRunner'),
-          route: anyNamed('route'),
-      ));
     });
 
-    testUsingContext('with traceStartup, no env variable', () async {
-      final MockDevice mockDevice = MockDevice();
-      final MockFlutterDevice mockFlutterDevice = MockFlutterDevice();
-      when(mockFlutterDevice.device).thenReturn(mockDevice);
-      when(mockFlutterDevice.runCold(
-          coldRunner: anyNamed('coldRunner'),
-          route: anyNamed('route')
-      )).thenAnswer((Invocation invocation) => Future<int>.value(0));
-      final List<FlutterDevice> devices = <FlutterDevice>[mockFlutterDevice];
+    test('with traceStartup, no env variable', () async {
+      final device = FakeDevice();
+      final flutterDevice = FakeFlutterDevice(device);
+      final devices = <FlutterDevice>[flutterDevice];
       final File applicationBinary = MemoryFileSystem.test().file('binary');
-      final int result = await ColdRunner(
+      final int result = await createColdRunner(
         devices,
         applicationBinary: applicationBinary,
         debuggingOptions: DebuggingOptions.disabled(BuildInfo.debug),
         target: 'main.dart',
+        toolContext: FakeToolContext(fs: memoryFileSystem, platform: fakePlatform),
         traceStartup: true,
-      ).run(
-        enableDevTools: false,
-      );
+      ).run();
 
       expect(result, 0);
-      expect(memoryFileSystem.directory(getBuildDirectory()).childFile('start_up_info.json').existsSync(), true);
-    }, overrides: <Type, Generator>{
-      FileSystem: () => memoryFileSystem,
-      ProcessManager: () => FakeProcessManager.any(),
-      Platform: () => fakePlatform,
+      expect(
+        memoryFileSystem
+            .directory(getBuildDirectory(Config.test(), memoryFileSystem))
+            .childFile('start_up_info.json')
+            .existsSync(),
+        true,
+      );
     });
 
-    testUsingContext('with traceStartup, env variable', () async {
+    test('with traceStartup, env variable', () async {
       fakePlatform.environment[kFlutterTestOutputsDirEnvName] = 'test_output_dir';
 
-      final MockDevice mockDevice = MockDevice();
-      final MockFlutterDevice mockFlutterDevice = MockFlutterDevice();
-      when(mockFlutterDevice.device).thenReturn(mockDevice);
-      when(mockFlutterDevice.runCold(
-          coldRunner: anyNamed('coldRunner'),
-          route: anyNamed('route')
-      )).thenAnswer((Invocation invocation) => Future<int>.value(0));
-      final List<FlutterDevice> devices = <FlutterDevice>[mockFlutterDevice];
+      final device = FakeDevice();
+      final flutterDevice = FakeFlutterDevice(device);
+      final devices = <FlutterDevice>[flutterDevice];
       final File applicationBinary = MemoryFileSystem.test().file('binary');
-      final int result = await ColdRunner(
+      final int result = await createColdRunner(
         devices,
         applicationBinary: applicationBinary,
         debuggingOptions: DebuggingOptions.disabled(BuildInfo.debug),
         target: 'main.dart',
+        toolContext: FakeToolContext(fs: memoryFileSystem, platform: fakePlatform),
         traceStartup: true,
-      ).run(
-        enableDevTools: false,
-      );
+      ).run();
 
       expect(result, 0);
-      expect(memoryFileSystem.directory('test_output_dir').childFile('start_up_info.json').existsSync(), true);
-    }, overrides: <Type, Generator>{
-      FileSystem: () => memoryFileSystem,
-      ProcessManager: () => FakeProcessManager.any(),
-      Platform: () => fakePlatform,
+      expect(
+        memoryFileSystem.directory('test_output_dir').childFile('start_up_info.json').existsSync(),
+        true,
+      );
     });
   });
 }
 
-class MockFlutterDevice extends Mock implements FlutterDevice {
+class FakeFlutterDevice extends Fake implements FlutterDevice {
+  FakeFlutterDevice(this.device);
+
+  @override
+  Future<Uri>? get vmServiceUri => null;
+
+  @override
+  final Device device;
+
+  @override
+  DevFS? devFS;
+
+  @override
+  bool defersServiceProtocolConnection = false;
+
+  bool canRestart = false;
+
+  @override
+  bool supportsRestart({required bool hotMode}) => canRestart;
+
+  @override
+  bool supportsDebugRuntime = true;
+
+  @override
+  bool supportsProfileServiceProtocol = true;
+
+  @override
+  bool usesSharedDartPluginRegistry = true;
+
   int stopEchoingDeviceLogCount = 0;
 
   @override
@@ -179,39 +290,126 @@ class MockFlutterDevice extends Mock implements FlutterDevice {
     stopEchoingDeviceLogCount += 1;
   }
 
+  bool wasDisposed = false;
+
+  @override
+  Future<void> dispose() async {
+    wasDisposed = true;
+  }
+
+  int performRestartCount = 0;
+  bool? Function()? onPerformRestart;
+
+  @override
+  Future<bool?> performRestart({required ResidentRunner runner}) async {
+    performRestartCount += 1;
+    return onPerformRestart != null ? onPerformRestart!() : true;
+  }
+
   @override
   FlutterVmService get vmService => FakeFlutterVmService();
-}
-class MockDevice extends Mock implements Device {
-  MockDevice() {
-    when(isSupported()).thenReturn(true);
+
+  int runColdCode = 0;
+
+  @override
+  Future<int> runCold({ColdRunner? coldRunner, String? route}) async {
+    return runColdCode;
   }
+}
+
+class FakeDevice extends Fake implements Device {
+  @override
+  Future<bool> isSupported() async => true;
+
+  @override
+  bool supportsHotReload = false;
+
+  @override
+  bool supportsHotRestart = false;
+
+  @override
+  Future<String> get sdkNameAndVersion async => 'Android 10';
+
+  @override
+  String get name => 'test';
+
+  @override
+  String get displayName => name;
+
+  @override
+  Future<TargetPlatform> get targetPlatform async => TargetPlatform.tester;
+
+  @override
+  DartDevelopmentService get dds => FakeDartDevelopmentService();
+
+  bool wasDisposed = false;
+
+  @override
+  Future<void> dispose() async {
+    wasDisposed = true;
+  }
+}
+
+class FakeDartDevelopmentService extends Fake implements DartDevelopmentService {
+  @override
+  late Future<void> done;
+
+  @override
+  Uri? uri;
+
+  @override
+  Uri? devToolsUri;
+
+  @override
+  Uri? dtdUri;
+
+  @override
+  Future<void> startDartDevelopmentService(
+    Uri vmServiceUri, {
+    Artifacts? artifacts,
+    String? appName = 'Fake App',
+    int? ddsPort,
+    FlutterDevice? device,
+    bool? ipv6,
+    bool? disableServiceAuthCodes,
+    bool enableDevTools = false,
+    bool cacheStartupProfile = false,
+    String? google3WorkspaceRoot,
+    Uri? devToolsServerAddress,
+  }) async {}
+
+  @override
+  Future<void> shutdown() async {}
 }
 
 class TestFlutterDevice extends FlutterDevice {
   TestFlutterDevice({
-    @required Device device,
-    @required this.exception,
-    @required ResidentCompiler generator,
-  })  : assert(exception != null),
-        super(device, buildInfo: BuildInfo.debug, generator: generator);
+    required Device device,
+    required this.exception,
+    required ResidentCompiler generator,
+    Future<Uri>? vmServiceUri,
+  }) : super(
+         device,
+         context: TestFlutterDeviceContext(),
+         targetPlatform: .unsupported,
+         buildInfo: BuildInfo.debug,
+         generator: generator,
+         developmentShaderCompiler: const FakeShaderCompiler(),
+       ) {
+    this.vmServiceUri = vmServiceUri;
+  }
 
   /// The exception to throw when the connect method is called.
   final Exception exception;
 
   @override
   Future<void> connect({
-    ReloadSources reloadSources,
-    Restart restart,
-    CompileExpression compileExpression,
-    GetSkSLMethod getSkSLMethod,
-    PrintStructuredErrorLogMethod printStructuredErrorLogMethod,
-    bool enableDds = true,
-    bool disableServiceAuthCodes = false,
-    int hostVmServicePort,
-    int ddsPort,
-    bool ipv6 = false,
-    bool allowExistingDdsInstance = false,
+    required Uri vmServiceUri,
+    ReloadSources? reloadSources,
+    Restart? restart,
+    CompileExpression? compileExpression,
+    PrintStructuredErrorLogMethod? printStructuredErrorLogMethod,
+    required DebuggingOptions debuggingOptions,
   }) async {
     throw exception;
   }
@@ -224,29 +422,23 @@ class FakeFlutterVmService extends Fake implements FlutterVmService {
   VmService get service => FakeVmService();
 
   @override
-  Future<List<FlutterView>> getFlutterViews({bool returnEarly = false, Duration delay = const Duration(milliseconds: 50)}) async {
+  Future<List<FlutterView>> getFlutterViews({
+    bool returnEarly = false,
+    Duration delay = const Duration(milliseconds: 50),
+  }) async {
     return <FlutterView>[];
   }
 
   @override
-  Future<bool> flutterAlreadyPaintedFirstUsefulFrame({String isolateId}) async => true;
+  Future<bool> flutterAlreadyPaintedFirstUsefulFrame({String? isolateId}) async => true;
 
   @override
-  Future<Response> getTimeline() async {
+  Future<Response?> getTimeline() async {
     return Response.parse(<String, dynamic>{
       'traceEvents': <dynamic>[
-        <String, dynamic>{
-          'name': kFlutterEngineMainEnterEventName,
-          'ts': 123,
-        },
-        <String, dynamic>{
-          'name': kFirstFrameBuiltEventName,
-          'ts': 124,
-        },
-        <String, dynamic>{
-          'name': kFirstFrameRasterizedEventName,
-          'ts': 124,
-        },
+        <String, dynamic>{'name': kFlutterEngineMainEnterEventName, 'ts': 123},
+        <String, dynamic>{'name': kFirstFrameBuiltEventName, 'ts': 124},
+        <String, dynamic>{'name': kFirstFrameRasterizedEventName, 'ts': 124},
       ],
     });
   }
@@ -265,4 +457,19 @@ class FakeVmService extends Fake implements VmService {
       Event(kind: 'Extension', extensionKind: 'Flutter.FirstFrame', timestamp: 1),
     ]);
   }
+}
+
+class FakeShaderCompiler implements DevelopmentShaderCompiler {
+  const FakeShaderCompiler();
+
+  @override
+  void configureCompiler(TargetPlatform? platform) {}
+
+  @override
+  Future<DevFSContent> recompileShader(DevFSContent inputShader) {
+    throw UnimplementedError();
+  }
+
+  @override
+  bool areDependenciesModified(DevFSContent shaderContent) => false;
 }

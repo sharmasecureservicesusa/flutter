@@ -16,12 +16,11 @@ abstract class ProjectMigrator {
   @protected
   final Logger logger;
 
-  /// Returns whether migration was successful or was skipped.
-  bool migrate();
+  Future<void> migrate();
 
   /// Return null if the line should be deleted.
   @protected
-  String migrateLine(String line) {
+  String? migrateLine(String line) {
     return line;
   }
 
@@ -31,21 +30,30 @@ abstract class ProjectMigrator {
   }
 
   @protected
+  bool get migrationRequired => _migrationRequired;
+  var _migrationRequired = false;
+
+  @protected
   /// Calls [migrateLine] per line, then [migrateFileContents]
   /// including the line migrations.
   void processFileLines(File file) {
-    final List<String> lines = file.readAsLinesSync();
-
-    final StringBuffer newProjectContents = StringBuffer();
     final String basename = file.basename;
+    List<String> lines;
+    try {
+      lines = file.readAsLinesSync();
+    } on FileSystemException catch (e) {
+      logger.printError('Failed to read $basename during migration: $e');
+      return;
+    }
 
-    bool migrationRequired = false;
-    for (final String line in lines) {
-      final String newProjectLine = migrateLine(line);
+    final newProjectContents = StringBuffer();
+
+    for (final line in lines) {
+      final String? newProjectLine = migrateLine(line);
       if (newProjectLine == null) {
         logger.printTrace('Migrating $basename, removing:');
         logger.printTrace('    $line');
-        migrationRequired = true;
+        _migrationRequired = true;
         continue;
       }
       if (newProjectLine != line) {
@@ -53,21 +61,27 @@ abstract class ProjectMigrator {
         logger.printTrace('    $line');
         logger.printTrace('with:');
         logger.printTrace('    $newProjectLine');
-        migrationRequired = true;
+        _migrationRequired = true;
       }
       newProjectContents.writeln(newProjectLine);
     }
 
-    final String projectContentsWithMigratedLines = newProjectContents.toString();
-    final String projectContentsWithMigratedContents = migrateFileContents(projectContentsWithMigratedLines);
+    final projectContentsWithMigratedLines = newProjectContents.toString();
+    final String projectContentsWithMigratedContents = migrateFileContents(
+      projectContentsWithMigratedLines,
+    );
     if (projectContentsWithMigratedLines != projectContentsWithMigratedContents) {
       logger.printTrace('Migrating $basename contents');
-      migrationRequired = true;
+      _migrationRequired = true;
     }
 
     if (migrationRequired) {
       logger.printStatus('Upgrading $basename');
-      file.writeAsStringSync(projectContentsWithMigratedContents);
+      try {
+        file.writeAsStringSync(projectContentsWithMigratedContents);
+      } on FileSystemException catch (e) {
+        logger.printError('Failed to process/migrate $basename during migration: $e');
+      }
     }
   }
 }
@@ -77,15 +91,9 @@ class ProjectMigration {
 
   final List<ProjectMigrator> migrators;
 
-  bool run() {
+  Future<void> run() async {
     for (final ProjectMigrator migrator in migrators) {
-      if (!migrator.migrate()) {
-        // Migration failures should be more robust, with transactions and fallbacks.
-        // See https://github.com/flutter/flutter/issues/12573 and
-        // https://github.com/flutter/flutter/issues/40460
-        return false;
-      }
+      await migrator.migrate();
     }
-    return true;
   }
 }

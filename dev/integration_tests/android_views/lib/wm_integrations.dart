@@ -10,30 +10,25 @@ import 'package:flutter/services.dart';
 import 'page.dart';
 
 class WindowManagerIntegrationsPage extends PageWidget {
-  const WindowManagerIntegrationsPage({Key? key})
-      : super('Window Manager Integrations Tests', const ValueKey<String>('WmIntegrationsListTile'), key: key);
+  const WindowManagerIntegrationsPage({super.key})
+    : super('Window Manager Integrations Tests', const ValueKey<String>('WmIntegrationsListTile'));
 
   @override
   Widget build(BuildContext context) => const WindowManagerBody();
 }
 
 class WindowManagerBody extends StatefulWidget {
-  const WindowManagerBody({Key? key}) : super(key: key);
+  const WindowManagerBody({super.key});
 
   @override
   State<WindowManagerBody> createState() => WindowManagerBodyState();
 }
 
-enum _LastTestStatus {
-  pending,
-  success,
-  error
-}
+enum _LastTestStatus { pending, success, error }
 
 class WindowManagerBodyState extends State<WindowManagerBody> {
-
   MethodChannel? viewChannel;
-  _LastTestStatus lastTestStatus = _LastTestStatus.pending;
+  _LastTestStatus _lastTestStatus = _LastTestStatus.pending;
   String? lastError;
   int? id;
   int windowClickCount = 0;
@@ -41,9 +36,7 @@ class WindowManagerBodyState extends State<WindowManagerBody> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Window Manager Integrations'),
-      ),
+      appBar: AppBar(title: const Text('Window Manager Integrations')),
       body: Column(
         children: <Widget>[
           SizedBox(
@@ -53,29 +46,29 @@ class WindowManagerBodyState extends State<WindowManagerBody> {
               onPlatformViewCreated: onPlatformViewCreated,
             ),
           ),
-          if (lastTestStatus != _LastTestStatus.pending) _statusWidget(),
-          if (viewChannel != null) ... <Widget>[
+          if (_lastTestStatus != _LastTestStatus.pending) _statusWidget(),
+          if (viewChannel != null) ...<Widget>[
             ElevatedButton(
               key: const ValueKey<String>('ShowAlertDialog'),
-              child: const Text('SHOW ALERT DIALOG'),
               onPressed: onShowAlertDialogPressed,
+              child: const Text('SHOW ALERT DIALOG'),
             ),
             Row(
               children: <Widget>[
                 ElevatedButton(
                   key: const ValueKey<String>('AddWindow'),
-                  child: const Text('ADD WINDOW'),
                   onPressed: onAddWindowPressed,
+                  child: const Text('ADD WINDOW'),
                 ),
                 ElevatedButton(
                   key: const ValueKey<String>('TapWindow'),
-                  child: const Text('TAP WINDOW'),
                   onPressed: onTapWindowPressed,
+                  child: const Text('TAP WINDOW'),
                 ),
                 if (windowClickCount > 0)
                   Text(
-                      'Click count: $windowClickCount',
-                      key: const ValueKey<String>('WindowClickCount'),
+                    'Click count: $windowClickCount',
+                    key: const ValueKey<String>('WindowClickCount'),
                   ),
               ],
             ),
@@ -86,34 +79,32 @@ class WindowManagerBodyState extends State<WindowManagerBody> {
   }
 
   Widget _statusWidget() {
-    assert(lastTestStatus != _LastTestStatus.pending);
-    final String? message = lastTestStatus == _LastTestStatus.success ? 'Success' : lastError;
-    return Container(
-      color: lastTestStatus == _LastTestStatus.success ? Colors.green : Colors.red,
+    assert(_lastTestStatus != _LastTestStatus.pending);
+    final String? message = _lastTestStatus == _LastTestStatus.success ? 'Success' : lastError;
+    return ColoredBox(
+      color: _lastTestStatus == _LastTestStatus.success ? Colors.green : Colors.red,
       child: Text(
         message!,
         key: const ValueKey<String>('Status'),
-        style: TextStyle(
-          color: lastTestStatus == _LastTestStatus.error ? Colors.yellow : null,
-        ),
+        style: TextStyle(color: _lastTestStatus == _LastTestStatus.error ? Colors.yellow : null),
       ),
     );
   }
 
   Future<void> onShowAlertDialogPressed() async {
-    if (lastTestStatus != _LastTestStatus.pending) {
+    if (_lastTestStatus != _LastTestStatus.pending) {
       setState(() {
-        lastTestStatus = _LastTestStatus.pending;
+        _lastTestStatus = _LastTestStatus.pending;
       });
     }
     try {
       await viewChannel?.invokeMethod<void>('showAndHideAlertDialog');
       setState(() {
-        lastTestStatus = _LastTestStatus.success;
+        _lastTestStatus = _LastTestStatus.success;
       });
-    } catch(e) {
+    } catch (e) {
       setState(() {
-        lastTestStatus = _LastTestStatus.error;
+        _lastTestStatus = _LastTestStatus.error;
         lastError = '$e';
       });
     }
@@ -125,9 +116,9 @@ class WindowManagerBodyState extends State<WindowManagerBody> {
       setState(() {
         windowClickCount++;
       });
-    } catch(e) {
+    } catch (e) {
       setState(() {
-        lastTestStatus = _LastTestStatus.error;
+        _lastTestStatus = _LastTestStatus.error;
         lastError = '$e';
       });
     }
@@ -152,5 +143,4 @@ class WindowManagerBodyState extends State<WindowManagerBody> {
       viewChannel = MethodChannel('simple_view/$id');
     });
   }
-
 }

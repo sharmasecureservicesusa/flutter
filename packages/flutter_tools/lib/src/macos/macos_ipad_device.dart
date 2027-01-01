@@ -1,0 +1,156 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+import 'dart:async';
+
+import '../application_package.dart';
+import '../base/logger.dart';
+import '../base/os.dart';
+import '../base/platform.dart';
+import '../build_info.dart';
+import '../desktop_device.dart';
+import '../device.dart';
+import '../device_vm_service_discovery_for_attach.dart';
+import '../ios/ios_workflow.dart';
+import '../mdns_discovery.dart';
+import '../project.dart';
+
+/// Dependencies required by [MacOSDesignedForIPadDevice].
+abstract interface class MacOSDesignedForIPadDeviceContext
+    implements DesktopDeviceContext, MDnsVmServiceDiscoveryProvider {}
+
+/// Dependencies required by [MacOSDesignedForIPadDevices].
+abstract interface class MacOSDesignedForIPadDevicesContext
+    implements IOSWorkflowProvider, MacOSDesignedForIPadDeviceContext, PlatformProvider {}
+
+/// Represents an ARM macOS target that can run iPad apps.
+///
+/// https://developer.apple.com/documentation/apple-silicon/running-your-ios-apps-on-macos
+class MacOSDesignedForIPadDevice extends DesktopDevice<MacOSDesignedForIPadDeviceContext> {
+  MacOSDesignedForIPadDevice({required super.context})
+    : super('mac-designed-for-ipad', platformType: PlatformType.macos, ephemeral: false);
+
+  @override
+  String get name => 'Mac Designed for iPad';
+
+  @override
+  Future<TargetPlatform> get targetPlatform async => TargetPlatform.darwin;
+
+  // "Designed for iPad" apps are only supported on Apple Silicon Macs.
+  @override
+  Future<CpuArch> get cpuArch async => CpuArch.arm64;
+
+  @override
+  Future<bool> isSupported() async => context.os.hostPlatform == HostPlatform.darwin_arm64;
+
+  @override
+  bool get supportsFlavors => true;
+
+  @override
+  bool isSupportedForProject(FlutterProject flutterProject) {
+    return flutterProject.ios.existsSync() && context.os.hostPlatform == HostPlatform.darwin_arm64;
+  }
+
+  @override
+  String? executablePathForDevice(ApplicationPackage package, BuildInfo buildInfo) => null;
+
+  @override
+  VMServiceDiscoveryForAttach getVMServiceDiscoveryForAttach({
+    String? appId,
+    String? fuchsiaModule,
+    int? filterDevicePort,
+    int? expectedHostPort,
+    required bool ipv6,
+    required Logger logger,
+  }) {
+    final mdnsVMServiceDiscoveryForAttach = MdnsVMServiceDiscoveryForAttach(
+      device: this,
+      mdnsVmServiceDiscovery: context.mdnsVmServiceDiscovery,
+      appId: appId,
+      deviceVmservicePort: filterDevicePort,
+      hostVmservicePort: expectedHostPort,
+      // Do not throw on error since DelegateVMServiceDiscoveryForAttach falls
+      // back to log-based protocol discovery.
+      throwOnError: false,
+      useDeviceIPAsHost: false,
+      usesIpv6: ipv6,
+    );
+
+    return DelegateVMServiceDiscoveryForAttach(<VMServiceDiscoveryForAttach>[
+      mdnsVMServiceDiscoveryForAttach,
+      super.getVMServiceDiscoveryForAttach(
+        appId: appId,
+        fuchsiaModule: fuchsiaModule,
+        filterDevicePort: filterDevicePort,
+        expectedHostPort: expectedHostPort,
+        ipv6: ipv6,
+        logger: logger,
+      ),
+    ]);
+  }
+
+  @override
+  Future<LaunchResult> startApp(
+    ApplicationPackage? package, {
+    String? mainPath,
+    String? route,
+    required DebuggingOptions debuggingOptions,
+    Map<String, Object?> platformArgs = const <String, Object>{},
+    bool prebuiltApplication = false,
+    String? userIdentifier,
+  }) async {
+    // Only attaching to a running app launched from Xcode is supported.
+    throw UnimplementedError('Building for "$name" is not supported.');
+  }
+
+  @override
+  Future<bool> stopApp(ApplicationPackage? app, {String? userIdentifier}) async => false;
+
+  @override
+  Future<void> buildForDevice({
+    String? mainPath,
+    required BuildInfo buildInfo,
+    bool usingCISystem = false,
+  }) async {
+    // Only attaching to a running app launched from Xcode is supported.
+    throw UnimplementedError('Building for "$name" is not supported.');
+  }
+}
+
+class MacOSDesignedForIPadDevices extends PollingDeviceDiscovery {
+  MacOSDesignedForIPadDevices({required this._context}) : super('Mac designed for iPad devices');
+
+  final MacOSDesignedForIPadDevicesContext _context;
+
+  @override
+  bool get supportsPlatform => _context.platform.isMacOS;
+
+  /// iOS (not desktop macOS) development is enabled, the host is an ARM Mac,
+  /// and discovery is allowed for this command.
+  @override
+  bool get canListAnything =>
+      allowDiscovery &&
+      _context.os.hostPlatform == HostPlatform.darwin_arm64 &&
+      _context.iosWorkflow.canListDevices;
+
+  /// Set to show ARM macOS as an iOS device target.
+  static bool allowDiscovery = false;
+
+  @override
+  Future<List<Device>> pollingGetDevices({
+    Duration? timeout,
+    bool forWirelessDiscovery = false,
+  }) async {
+    if (!canListAnything) {
+      return const <Device>[];
+    }
+    return <Device>[MacOSDesignedForIPadDevice(context: _context)];
+  }
+
+  @override
+  Future<List<String>> getDiagnostics() async => const <String>[];
+
+  @override
+  List<String> get wellKnownIds => const <String>['mac-designed-for-ipad'];
+}

@@ -2,51 +2,46 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'dart:async';
 
 import 'package:file/memory.dart';
 import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/base/io.dart';
 import 'package:flutter_tools/src/base/logger.dart';
 import 'package:flutter_tools/src/base/os.dart';
 import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/build_info.dart';
+import 'package:flutter_tools/src/convert.dart';
 import 'package:flutter_tools/src/device.dart';
+import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/macos/application_package.dart';
 import 'package:flutter_tools/src/macos/macos_device.dart';
 import 'package:flutter_tools/src/macos/macos_workflow.dart';
 import 'package:flutter_tools/src/project.dart';
-import 'package:mockito/mockito.dart';
+import 'package:test/fake.dart';
+import 'package:unified_analytics/unified_analytics.dart';
 
 import '../../src/common.dart';
-import '../../src/context.dart';
+import '../../src/contexts.dart';
+import '../../src/fake_process_manager.dart';
 import '../../src/fakes.dart';
+import '../../src/package_config.dart';
 
-final FakePlatform macOS = FakePlatform(
-  operatingSystem: 'macos',
-);
+final macOS = FakePlatform(operatingSystem: 'macos');
 
-final FakePlatform linux = FakePlatform(
-  operatingSystem: 'linux',
-);
+final linux = FakePlatform();
 
 void main() {
-  testWithoutContext('default configuration', () async {
-    final MacOSDevice device = MacOSDevice(
-      processManager: FakeProcessManager.any(),
-      logger: BufferLogger.test(),
-      fileSystem: MemoryFileSystem.test(),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-    );
-    final MockMacOSApp mockMacOSApp = MockMacOSApp();
+  test('default configuration', () async {
+    final device = MacOSDevice(context: _macOSDevicesContext());
+    final package = FakeMacOSApp();
 
-    expect(await device.targetPlatform, TargetPlatform.darwin_x64);
+    expect(await device.targetPlatform, TargetPlatform.darwin);
     expect(device.name, 'macOS');
-    expect(await device.installApp(mockMacOSApp), true);
-    expect(await device.uninstallApp(mockMacOSApp), true);
-    expect(await device.isLatestBuildInstalled(mockMacOSApp), true);
-    expect(await device.isAppInstalled(mockMacOSApp), true);
+    expect(await device.installApp(package), true);
+    expect(await device.uninstallApp(package), true);
+    expect(await device.isLatestBuildInstalled(package), true);
+    expect(await device.isAppInstalled(package), true);
     expect(device.category, Category.desktop);
 
     expect(device.supportsRuntimeMode(BuildMode.debug), true);
@@ -55,190 +50,577 @@ void main() {
     expect(device.supportsRuntimeMode(BuildMode.jitRelease), false);
   });
 
-  testWithoutContext('Attaches to log reader when running in release mode', () async {
-    final Completer<void> completer = Completer<void>();
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: MemoryFileSystem.test(),
-      processManager: FakeProcessManager.list(<FakeCommand>[
-        FakeCommand(
-          command: const <String>['Example.app'],
-          stdout: 'Hello World',
-          stderr: 'Goodnight, Moon',
-          completer: completer,
-        )
-      ]),
-      logger: BufferLogger.test(),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
+  test('Attaches to log reader when running in release mode', () async {
+    final completer = Completer<void>();
+    final device = MacOSDevice(
+      context: _macOSDevicesContext(
+        processManager: FakeProcessManager.list(<FakeCommand>[
+          FakeCommand(
+            command: const <String>['release/executable'],
+            stdout: 'Hello World\n',
+            stderr: 'Goodnight, Moon\n',
+            completer: completer,
+          ),
+        ]),
+      ),
     );
-    final MockMacOSApp mockMacOSApp = MockMacOSApp();
-    when(mockMacOSApp.executable(BuildMode.release)).thenReturn('Example.app');
+    final package = FakeMacOSApp();
 
     final LaunchResult result = await device.startApp(
-      mockMacOSApp,
+      package,
       debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
       prebuiltApplication: true,
     );
 
     expect(result.started, true);
 
-    final DeviceLogReader logReader = device.getLogReader(app: mockMacOSApp);
+    final DeviceLogReader logReader = device.getLogReader(app: package);
 
-    expect(logReader.logLines, emits('Hello WorldGoodnight, Moon'));
+    expect(logReader.logLines, emitsInAnyOrder(<String>['Hello World', 'Goodnight, Moon']));
     completer.complete();
   });
 
-  testWithoutContext('No devices listed if platform is unsupported', () async {
-    expect(await MacOSDevices(
-      fileSystem: MemoryFileSystem.test(),
-      processManager: FakeProcessManager.any(),
-      logger: BufferLogger.test(),
-      platform: linux,
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      macOSWorkflow: MacOSWorkflow(
-        featureFlags: TestFeatureFlags(isMacOSEnabled: true),
-        platform: linux,
-      ),
-    ).devices, isEmpty);
+  test('No devices listed if platform is unsupported', () async {
+    final featureFlags = TestFeatureFlags(isMacOSEnabled: true);
+    expect(
+      await MacOSDevices(
+        context: _macOSDevicesContext(
+          featureFlags: featureFlags,
+          macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: linux),
+          platform: linux,
+        ),
+      ).devices(),
+      isEmpty,
+    );
   });
 
-  testWithoutContext('No devices listed if platform is supported and feature is disabled', () async {
-    final MacOSDevices macOSDevices = MacOSDevices(
-      fileSystem: MemoryFileSystem.test(),
-      processManager: FakeProcessManager.any(),
-      logger: BufferLogger.test(),
-      platform: macOS,
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      macOSWorkflow: MacOSWorkflow(
-        featureFlags: TestFeatureFlags(isMacOSEnabled: false),
+  test('No devices listed if platform is supported and feature is disabled', () async {
+    final featureFlags = TestFeatureFlags();
+    final macOSDevices = MacOSDevices(
+      context: _macOSDevicesContext(
+        featureFlags: featureFlags,
+        macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: macOS),
         platform: macOS,
       ),
     );
 
-    expect(await macOSDevices.devices, isEmpty);
+    expect(await macOSDevices.devices(), isEmpty);
   });
 
-  testWithoutContext('devices listed if platform is supported and feature is enabled', () async {
-    final MacOSDevices macOSDevices = MacOSDevices(
-      fileSystem: MemoryFileSystem.test(),
-      processManager: FakeProcessManager.any(),
-      logger: BufferLogger.test(),
-      platform: macOS,
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      macOSWorkflow: MacOSWorkflow(
-        featureFlags: TestFeatureFlags(isMacOSEnabled: true),
+  test('devices listed if platform is supported and feature is enabled', () async {
+    final featureFlags = TestFeatureFlags(isMacOSEnabled: true);
+    final macOSDevices = MacOSDevices(
+      context: _macOSDevicesContext(
+        featureFlags: featureFlags,
+        macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: macOS),
         platform: macOS,
       ),
     );
 
-    expect(await macOSDevices.devices, hasLength(1));
+    expect(await macOSDevices.devices(), hasLength(1));
   });
 
-  testWithoutContext('can discover devices with a provided timeout', () async {
-    final MacOSDevices macOSDevices = MacOSDevices(
-      fileSystem: MemoryFileSystem.test(),
-      processManager: FakeProcessManager.any(),
-      logger: BufferLogger.test(),
-      platform: macOS,
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-      macOSWorkflow: MacOSWorkflow(
-        featureFlags: TestFeatureFlags(isMacOSEnabled: true),
+  test('has a well known device id macos', () async {
+    final featureFlags = TestFeatureFlags(isMacOSEnabled: true);
+    final macOSDevices = MacOSDevices(
+      context: _macOSDevicesContext(
+        featureFlags: featureFlags,
+        macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: macOS),
+        platform: macOS,
+      ),
+    );
+
+    expect(macOSDevices.wellKnownIds, <String>['macos']);
+  });
+
+  test('can discover devices with a provided timeout', () async {
+    final featureFlags = TestFeatureFlags(isMacOSEnabled: true);
+    final macOSDevices = MacOSDevices(
+      context: _macOSDevicesContext(
+        featureFlags: featureFlags,
+        macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: macOS),
         platform: macOS,
       ),
     );
 
     // Timeout ignored.
-    final List<Device> devices = await macOSDevices.discoverDevices(timeout: const Duration(seconds: 10));
+    final List<Device> devices = await macOSDevices.discoverDevices(
+      timeout: const Duration(seconds: 10),
+    );
 
     expect(devices, hasLength(1));
   });
 
-  testWithoutContext('isSupportedForProject is true with editable host app', () async {
+  test('isSupportedForProject is true with editable host app', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: MemoryFileSystem.test(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-    );
+    final device = MacOSDevice(context: _macOSDevicesContext());
 
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     fileSystem.directory('macos').createSync();
     final FlutterProject flutterProject = setUpFlutterProject(fileSystem.currentDirectory);
 
     expect(device.isSupportedForProject(flutterProject), true);
   });
 
-  testWithoutContext('target platform display name on x86_64', () async {
-    final FakeOperatingSystemUtils fakeOperatingSystemUtils =
-        FakeOperatingSystemUtils();
+  test('target platform display name on x86_64', () async {
+    final fakeOperatingSystemUtils = FakeOperatingSystemUtils();
     fakeOperatingSystemUtils.hostPlatform = HostPlatform.darwin_x64;
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: MemoryFileSystem.test(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      operatingSystemUtils: fakeOperatingSystemUtils,
-    );
+    final device = MacOSDevice(context: _macOSDevicesContext(os: fakeOperatingSystemUtils));
 
     expect(await device.targetPlatformDisplayName, 'darwin-x64');
   });
 
-  testWithoutContext('target platform display name on ARM', () async {
-    final FakeOperatingSystemUtils fakeOperatingSystemUtils =
-        FakeOperatingSystemUtils();
-    fakeOperatingSystemUtils.hostPlatform = HostPlatform.darwin_arm;
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: MemoryFileSystem.test(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      operatingSystemUtils: fakeOperatingSystemUtils,
-    );
+  test('target platform display name on ARM', () async {
+    final fakeOperatingSystemUtils = FakeOperatingSystemUtils();
+    fakeOperatingSystemUtils.hostPlatform = HostPlatform.darwin_arm64;
+    final device = MacOSDevice(context: _macOSDevicesContext(os: fakeOperatingSystemUtils));
 
     expect(await device.targetPlatformDisplayName, 'darwin-arm64');
   });
 
-  testUsingContext('isSupportedForProject is false with no host app', () async {
+  test('isSupportedForProject is false with no host app', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: fileSystem,
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-    );
+    final device = MacOSDevice(context: _macOSDevicesContext(fs: fileSystem));
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     final FlutterProject flutterProject = setUpFlutterProject(fileSystem.currentDirectory);
 
     expect(device.isSupportedForProject(flutterProject), false);
   });
 
-  testUsingContext('executablePathForDevice uses the correct package executable', () async {
-    final MockMacOSApp mockApp = MockMacOSApp();
-    final MacOSDevice device = MacOSDevice(
-      fileSystem: MemoryFileSystem.test(),
-      logger: BufferLogger.test(),
-      processManager: FakeProcessManager.any(),
-      operatingSystemUtils: FakeOperatingSystemUtils(),
-    );
-    const String debugPath = 'debug/executable';
-    const String profilePath = 'profile/executable';
-    const String releasePath = 'release/executable';
-    when(mockApp.executable(BuildMode.debug)).thenReturn(debugPath);
-    when(mockApp.executable(BuildMode.profile)).thenReturn(profilePath);
-    when(mockApp.executable(BuildMode.release)).thenReturn(releasePath);
+  test('executablePathForDevice uses the correct package executable', () async {
+    final package = FakeMacOSApp();
+    final device = MacOSDevice(context: _macOSDevicesContext());
+    const debugPath = 'debug/executable';
+    const profilePath = 'profile/executable';
+    const releasePath = 'release/executable';
 
-    expect(device.executablePathForDevice(mockApp, BuildMode.debug), debugPath);
-    expect(device.executablePathForDevice(mockApp, BuildMode.profile), profilePath);
-    expect(device.executablePathForDevice(mockApp, BuildMode.release), releasePath);
+    expect(device.executablePathForDevice(package, BuildInfo.debug), debugPath);
+    expect(device.executablePathForDevice(package, BuildInfo.profile), profilePath);
+    expect(device.executablePathForDevice(package, BuildInfo.release), releasePath);
+  });
+
+  test('createDevFSWriter returns null so DevFS uses the VM service HTTP writer', () {
+    final device = MacOSDevice(context: _macOSDevicesContext());
+
+    expect(device.createDevFSWriter(FakeMacOSApp(), ''), isNull);
+  });
+
+  group('TCC privacy crash detection', () {
+    const logShowCommand = <String>[
+      '/usr/bin/log',
+      'show',
+      '--last',
+      '30s',
+      '--style',
+      'ndjson',
+      '--predicate',
+      'processID == 10000 AND eventMessage CONTAINS "${MacOSDevice.kMacOSPrivacyCrashPattern}"',
+    ];
+
+    test(
+      'detects privacy crash via log show on SIGABRT (-6) exit and awaits check on dispose',
+      () async {
+        final logger = BufferLogger.test();
+        final processCompleter = Completer<void>();
+        final logShowCompleter = Completer<void>();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
+          FakeCommand(
+            command: const <String>['release/executable'],
+            exitCode: MacOSDevice.kSigabrtExitCode,
+            completer: processCompleter,
+          ),
+          FakeCommand(
+            command: logShowCommand,
+            completer: logShowCompleter,
+            stdout: <String>[
+              jsonEncode(<String, Object?>{
+                'processID': 10000,
+                'eventMessage':
+                    '${MacOSDevice.kMacOSPrivacyCrashPattern}. '
+                    "The app's Info.plist must supply an NSSpeechRecognitionUsageDescription key "
+                    'with a string value explaining to the user how the app uses this data.',
+              }),
+              jsonEncode(<String, Object?>{'count': 1, 'finished': 1}),
+            ].join('\n'),
+          ),
+        ]);
+        final device = MacOSDevice(
+          context: _macOSDevicesContext(logger: logger, processManager: processManager),
+        );
+        final package = FakeMacOSApp();
+
+        final LaunchResult result = await device.startApp(
+          package,
+          debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+          prebuiltApplication: true,
+        );
+        expect(result.started, true);
+
+        var disposeFinished = false;
+        final Future<void> disposeFuture = device.dispose().then((_) {
+          disposeFinished = true;
+        });
+        Timer.run(processCompleter.complete);
+        await pumpEventQueue();
+        expect(disposeFinished, false);
+        expect(logger.errorText, isEmpty);
+
+        logShowCompleter.complete();
+        await disposeFuture;
+        expect(disposeFinished, true);
+
+        expect(logger.errorText, contains('macOS Privacy Permission Crash Detected'));
+        expect(
+          logger.errorText,
+          contains(
+            'access to protected resources (requiring NSSpeechRecognitionUsageDescription).',
+          ),
+        );
+        expect(
+          logger.errorText,
+          contains('protected resource requests are made to the parent IDE or\nterminal process'),
+        );
+        expect(
+          logger.errorText,
+          contains('Even if NSSpeechRecognitionUsageDescription is already present'),
+        );
+        expect(
+          logger.errorText,
+          contains(
+            '1. Ensure NSSpeechRecognitionUsageDescription is present in macos/Runner/Info.plist.',
+          ),
+        );
+        expect(
+          logger.errorText,
+          contains(
+            "2. Run the project directly from Xcode, or 'flutter run' using the default macOS Terminal app.",
+          ),
+        );
+        expect(logger.errorText, contains('https://github.com/flutter/flutter/issues/70374'));
+        expect(processManager, hasNoRemainingExpectations);
+      },
+    );
+
+    test('detects privacy crash with alternative phrasing', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>['release/executable'],
+          exitCode: MacOSDevice.kSigabrtExitCode,
+        ),
+        FakeCommand(
+          command: logShowCommand,
+          stdout: jsonEncode(<String, Object?>{
+            'processID': 10000,
+            'eventMessage':
+                '${MacOSDevice.kMacOSPrivacyCrashPattern}. '
+                "The app's Info.plist must contain an NSPhotoLibraryUsageDescription key "
+                'with a string value explaining to the user how the app uses this data.',
+          }),
+        ),
+      ]);
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      final LaunchResult result = await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      expect(result.started, true);
+
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, contains('macOS Privacy Permission Crash Detected'));
+      expect(
+        logger.errorText,
+        contains('access to protected resources (requiring NSPhotoLibraryUsageDescription).'),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          "2. Run the project directly from Xcode, or 'flutter run' using the default macOS Terminal app.",
+        ),
+      );
+      expect(processManager, hasNoRemainingExpectations);
+    });
+
+    test('detects privacy crash without key name and prints fallback diagnostic', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>['release/executable'],
+          exitCode: MacOSDevice.kSigabrtExitCode,
+        ),
+        FakeCommand(
+          command: logShowCommand,
+          stdout: jsonEncode(<String, Object?>{
+            'processID': 10000,
+            'eventMessage': '${MacOSDevice.kMacOSPrivacyCrashPattern}.',
+          }),
+        ),
+      ]);
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, contains('macOS Privacy Permission Crash Detected'));
+      expect(logger.errorText, contains('access to protected resources.'));
+      expect(logger.errorText, isNot(contains('requiring')));
+      expect(
+        logger.errorText,
+        contains('Even if the usage description key is already present in macos/Runner/Info.plist'),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          '1. Ensure the required usage description key is present in macos/Runner/Info.plist.',
+        ),
+      );
+      expect(
+        logger.errorText,
+        contains(
+          "2. Run the project directly from Xcode, or 'flutter run' using the default macOS Terminal app.",
+        ),
+      );
+      expect(processManager, hasNoRemainingExpectations);
+    });
+
+    test(
+      'does not print diagnostic on SIGABRT (-6) when log show finds no matching TCC entry',
+      () async {
+        final logger = BufferLogger.test();
+        final processManager = FakeProcessManager.list(<FakeCommand>[
+          const FakeCommand(
+            command: <String>['release/executable'],
+            exitCode: MacOSDevice.kSigabrtExitCode,
+          ),
+          FakeCommand(
+            command: logShowCommand,
+            stdout: <String>[
+              'non-JSON line echoing ${MacOSDevice.kMacOSPrivacyCrashPattern}',
+              jsonEncode(<String, Object?>{
+                'processID': 99999,
+                'eventMessage': '${MacOSDevice.kMacOSPrivacyCrashPattern}.',
+              }),
+              jsonEncode(<String, Object?>{'count': 0, 'finished': 1}),
+            ].join('\n'),
+          ),
+        ]);
+        final device = MacOSDevice(
+          context: _macOSDevicesContext(logger: logger, processManager: processManager),
+        );
+        final package = FakeMacOSApp();
+
+        await device.startApp(
+          package,
+          debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+          prebuiltApplication: true,
+        );
+        await pumpEventQueue();
+        await device.dispose();
+
+        expect(logger.errorText, isEmpty);
+        expect(processManager, hasNoRemainingExpectations);
+      },
+    );
+
+    test('does not run log show on normal exit (0)', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(command: <String>['release/executable']),
+      ]);
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, isEmpty);
+      expect(processManager, hasNoRemainingExpectations);
+    });
+
+    test('does not run log show on non-SIGABRT signal (-9)', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(command: <String>['release/executable'], exitCode: -9),
+      ]);
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, isEmpty);
+      expect(processManager, hasNoRemainingExpectations);
+    });
+
+    test('skips log show when /usr/bin/log cannot be executed', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>['release/executable'],
+          exitCode: MacOSDevice.kSigabrtExitCode,
+        ),
+      ])..excludedExecutables = <String>{'/usr/bin/log'};
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, isEmpty);
+      expect(processManager, hasNoRemainingExpectations);
+    });
+
+    test('handles log show ProcessException gracefully', () async {
+      final logger = BufferLogger.test();
+      final processManager = FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>['release/executable'],
+          exitCode: MacOSDevice.kSigabrtExitCode,
+        ),
+        const FakeCommand(
+          command: logShowCommand,
+          exception: ProcessException('/usr/bin/log', <String>['show']),
+        ),
+      ]);
+      final device = MacOSDevice(
+        context: _macOSDevicesContext(logger: logger, processManager: processManager),
+      );
+      final package = FakeMacOSApp();
+
+      await device.startApp(
+        package,
+        debuggingOptions: DebuggingOptions.disabled(BuildInfo.release),
+        prebuiltApplication: true,
+      );
+      await pumpEventQueue();
+      await device.dispose();
+
+      expect(logger.errorText, isNot(contains('macOS Privacy Permission Crash Detected')));
+      expect(processManager, hasNoRemainingExpectations);
+    });
+  });
+
+  group('buildForDevice', () {
+    late MemoryFileSystem fileSystem;
+
+    setUp(() {
+      fileSystem = MemoryFileSystem.test();
+    });
+
+    test('forwards analytics to buildMacOS', () async {
+      fileSystem
+          .directory(fileSystem.path.join('macos', 'Runner.xcodeproj'))
+          .createSync(recursive: true);
+      fileSystem.file('pubspec.yaml').writeAsStringSync('name: my_app');
+      writePackageConfigFiles(directory: fileSystem.currentDirectory, mainLibName: 'my_app');
+
+      final FakeAnalytics fakeAnalytics = getInitializedFakeAnalyticsInstance(
+        fs: fileSystem,
+        fakeFlutterVersion: FakeFlutterVersion(),
+      );
+      final fakeOperatingSystemUtils = FakeOperatingSystemUtils()
+        ..hostPlatform = HostPlatform.darwin_arm64;
+      final featureFlags = TestFeatureFlags(isMacOSEnabled: true);
+      final macOSDevices = MacOSDevices(
+        context: _macOSDevicesContext(
+          analytics: fakeAnalytics,
+          featureFlags: featureFlags,
+          fs: fileSystem,
+          macOSWorkflow: MacOSWorkflow(featureFlags: featureFlags, platform: macOS),
+          os: fakeOperatingSystemUtils,
+          platform: macOS,
+        ),
+      );
+      final List<Device> devices = await macOSDevices.devices();
+      final device = devices.single as MacOSDevice;
+
+      await device.buildForDevice(buildInfo: BuildInfo.debug);
+
+      expect(
+        analyticsTimingEventExists(
+          sentEvents: fakeAnalytics.sentEvents,
+          workflow: 'build',
+          variableName: 'xcode-macos',
+        ),
+        true,
+      );
+    });
   });
 }
 
+TestDesktopDevicesContext _macOSDevicesContext({
+  Analytics analytics = const NoOpAnalytics(),
+  FeatureFlags? featureFlags,
+  FileSystem? fs,
+  Logger? logger,
+  MacOSWorkflow? macOSWorkflow,
+  OperatingSystemUtils? os,
+  Platform? platform,
+  ProcessManager? processManager,
+}) => TestDesktopDevicesContext(
+  analytics: analytics,
+  featureFlags: featureFlags,
+  fs: fs,
+  logger: logger,
+  macOSWorkflow: macOSWorkflow,
+  os: os,
+  platform: platform ?? macOS,
+  processManager: processManager,
+);
+
 FlutterProject setUpFlutterProject(Directory directory) {
-  final FlutterProjectFactory flutterProjectFactory = FlutterProjectFactory(
+  final flutterProjectFactory = FlutterProjectFactory(
     fileSystem: directory.fileSystem,
     logger: BufferLogger.test(),
+    config: FakeConfig(),
   );
   return flutterProjectFactory.fromDirectory(directory);
 }
 
-class MockMacOSApp extends Mock implements MacOSApp {}
+class FakeMacOSApp extends Fake implements MacOSApp {
+  @override
+  String executable(BuildInfo buildInfo) {
+    return switch (buildInfo) {
+      BuildInfo.debug => 'debug/executable',
+      BuildInfo.profile => 'profile/executable',
+      BuildInfo.release => 'release/executable',
+      _ => throw StateError(''),
+    };
+  }
+}

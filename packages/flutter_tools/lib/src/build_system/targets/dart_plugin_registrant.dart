@@ -2,69 +2,79 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'package:meta/meta.dart';
 import 'package:package_config/package_config.dart';
 
 import '../../base/file_system.dart';
+import '../../base/template.dart';
+import '../../build_info.dart';
 import '../../dart/package_map.dart';
 import '../../flutter_plugins.dart';
+import '../../isolated/mustache_template.dart';
 import '../../project.dart';
 import '../build_system.dart';
-import 'common.dart';
 
-/// Generates a new `./dart_tool/flutter_build/generated_main.dart`
+/// Generates a new `./dart_tool/flutter_build/dart_plugin_registrant.dart`
 /// based on the current dependency map in `pubspec.lock`.
 class DartPluginRegistrantTarget extends Target {
   /// Construct a [DartPluginRegistrantTarget].
-  const DartPluginRegistrantTarget() : _project = null;
+  const DartPluginRegistrantTarget({this.templateRenderer = const MustacheTemplateRenderer()})
+    : _project = null;
 
-  /// Construct a [DartPluginRegistrantTarget].
-  ///
-  /// If `project` is unset, a [FlutterProject] based on environment is used.
+  /// Construct a [DartPluginRegistrantTarget] that uses [project] instead of
+  /// resolving a [FlutterProject] from the build [Environment].
   @visibleForTesting
-  factory DartPluginRegistrantTarget.test(FlutterProject project) {
-    return DartPluginRegistrantTarget._(project);
-  }
+  const DartPluginRegistrantTarget.test(
+    FlutterProject project, {
+    this.templateRenderer = const MustacheTemplateRenderer(),
+  }) : _project = project;
 
-  DartPluginRegistrantTarget._(this._project);
-
-  final FlutterProject _project;
+  final FlutterProject? _project;
+  final TemplateRenderer templateRenderer;
 
   @override
   Future<void> build(Environment environment) async {
     assert(environment.generateDartPluginRegistry);
-    final File packagesFile = environment.projectDir
-        .childDirectory('.dart_tool')
-        .childFile('package_config.json');
+    final FlutterProject project =
+        _project ??
+        FlutterProject.fromDirectory(environment.projectDir, logger: environment.logger);
+    final File packageConfigFile = findPackageConfigFileOrDefault(environment.projectDir);
     final PackageConfig packageConfig = await loadPackageConfigWithLogging(
-      packagesFile,
+      packageConfigFile,
       logger: environment.logger,
     );
-    final String targetFile = environment.defines[kTargetFile] ??
-        environment.fileSystem.path.join('lib', 'main.dart');
-    final File mainFile = environment.fileSystem.file(targetFile);
-    final Uri mainFileUri = mainFile.uri;
-    assert(packagesFile.path != null);
-    final String mainUri = packageConfig.toPackageUri(mainFileUri)?.toString();
-    final File newMainDart = environment.projectDir
-        .childDirectory('.dart_tool')
-        .childDirectory('flutter_build')
-        .childFile('generated_main.dart');
+    final String targetFilePath =
+        environment.defines[kTargetFile] ?? environment.fileSystem.path.join('lib', 'main.dart');
+    final File mainFile = environment.fileSystem.file(targetFilePath);
+
     await generateMainDartWithPluginRegistrant(
-      _project ?? FlutterProject.fromDirectory(environment.projectDir),
+      project,
       packageConfig,
-      mainUri,
-      newMainDart,
       mainFile,
-      throwOnPluginPubspecError: false,
+      flutterRoot: environment.flutterRootDir.path,
+      logger: environment.logger,
+      templateRenderer: templateRenderer,
     );
   }
 
   @override
-  bool canSkip(Environment environment) {
-    return !environment.generateDartPluginRegistry;
+  Future<bool> canSkip(Environment environment) async {
+    if (!environment.generateDartPluginRegistry) {
+      return true;
+    }
+    final String? platformName = environment.defines[kTargetPlatform];
+    final TargetPlatform? targetPlatform = platformName == null
+        ? null
+        : TargetPlatform.fromName(platformName);
+    // TODO(stuartmorgan): Investigate removing this check entirely; ideally the
+    // source generation step shouldn't be platform dependent, and the generated
+    // code should just do the right thing on every platform.
+    // Failing that, consider throwing if `targetPlatform` isn't set and finding
+    // all violations, as it's not consistently set here.
+    return switch (targetPlatform?.os) {
+      .fuchsia || .web => true,
+      _ => false,
+    };
   }
 
   @override
@@ -72,7 +82,7 @@ class DartPluginRegistrantTarget extends Target {
 
   @override
   List<Source> get inputs => <Source>[
-    const Source.pattern('{PROJECT_DIR}/.dart_tool/package_config_subset'),
+    const Source.pattern('{WORKSPACE_DIR}/.dart_tool/package_config.json'),
   ];
 
   @override
@@ -80,9 +90,6 @@ class DartPluginRegistrantTarget extends Target {
 
   @override
   List<Source> get outputs => <Source>[
-    const Source.pattern(
-      '{PROJECT_DIR}/.dart_tool/flutter_build/generated_main.dart',
-      optional: true,
-    ),
+    Source.fromProject((FlutterProject project) => project.dartPluginRegistrant, optional: true),
   ];
 }

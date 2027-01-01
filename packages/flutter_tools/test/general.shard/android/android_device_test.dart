@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -19,19 +17,22 @@ import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/build_info.dart';
 import 'package:flutter_tools/src/device.dart';
 import 'package:flutter_tools/src/project.dart';
+import 'package:flutter_tools/src/vmservice.dart';
 import 'package:test/fake.dart';
+import 'package:vm_service/vm_service.dart';
 
 import '../../src/common.dart';
 import '../../src/fake_process_manager.dart';
+import '../../src/fakes.dart' show FakeConfig;
 
 void main() {
-  testWithoutContext('AndroidDevice stores the requested id', () {
+  test('AndroidDevice stores the requested id', () {
     final AndroidDevice device = setUpAndroidDevice();
 
     expect(device.id, '1234');
   });
 
-  testWithoutContext('parseAdbDeviceProperties parses adb shell output', () {
+  test('parseAdbDeviceProperties parses adb shell output', () {
     final Map<String, String> properties = parseAdbDeviceProperties(kAdbShellGetprop);
 
     expect(properties, isNotNull);
@@ -40,14 +41,14 @@ void main() {
     expect(properties['ro.build.version.sdk'], '23');
   });
 
-  testWithoutContext('adb exiting with heap corruption is only allowed on windows', () async {
-    final List<FakeCommand> commands = <FakeCommand>[
+  test('adb exiting with heap corruption is only allowed on windows', () async {
+    final commands = <FakeCommand>[
       const FakeCommand(
         command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
         stdout: '[ro.hardware]: [goldfish]\n[ro.build.characteristics]: [unused]',
         // Heap corruption exit code.
         exitCode: -1073740940,
-      )
+      ),
     ];
 
     final AndroidDevice windowsDevice = setUpAndroidDevice(
@@ -56,11 +57,11 @@ void main() {
     );
     final AndroidDevice linuxDevice = setUpAndroidDevice(
       processManager: FakeProcessManager.list(commands.toList()),
-      platform: FakePlatform(operatingSystem: 'linux'),
+      platform: FakePlatform(),
     );
     final AndroidDevice macOsDevice = setUpAndroidDevice(
       processManager: FakeProcessManager.list(commands.toList()),
-      platform: FakePlatform(operatingSystem: 'macos')
+      platform: FakePlatform(operatingSystem: 'macos'),
     );
 
     // Parsing succeeds despite the error.
@@ -71,14 +72,12 @@ void main() {
     expect(await macOsDevice.isLocalEmulator, false);
   });
 
-  testWithoutContext('AndroidDevice can detect TargetPlatform from property '
-    'abi and abiList', () async {
-      // The format is [ABI, ABI list]: expected target platform.
-    final Map<List<String>, TargetPlatform> values = <List<String>, TargetPlatform>{
+  test('AndroidDevice can detect TargetPlatform from property '
+      'abi and abiList', () async {
+    // The format is [ABI, ABI list]: expected target platform.
+    final values = <List<String>, TargetPlatform>{
       <String>['x86_64', 'unknown']: TargetPlatform.android_x64,
-      <String>['x86', 'unknown']: TargetPlatform.android_x86,
-      // The default ABI is arm32
-      <String>['???', 'unknown']: TargetPlatform.android_arm,
+      <String>['armeabi-v7a', 'unknown']: TargetPlatform.android_arm,
       <String>['arm64-v8a', 'arm64-v8a,']: TargetPlatform.android_arm64,
       // The Kindle Fire runs 32 bit apps on 64 bit hardware.
       <String>['arm64-v8a', 'arm']: TargetPlatform.android_arm,
@@ -89,9 +88,10 @@ void main() {
         processManager: FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['adb', '-s', '1234', 'shell', 'getprop'],
-            stdout: '[ro.product.cpu.abi]: [${entry.key.first}]\n'
-              '[ro.product.cpu.abilist]: [${entry.key.last}]'
-          )
+            stdout:
+                '[ro.product.cpu.abi]: [${entry.key.first}]\n'
+                '[ro.product.cpu.abilist]: [${entry.key.last}]',
+          ),
         ]),
       );
 
@@ -99,14 +99,12 @@ void main() {
     }
   });
 
-  testWithoutContext('AndroidDevice supports profile/release mode on arm and x64 targets '
-    'abi and abiList', () async {
-      // The format is [ABI, ABI list]: expected release mode support.
-    final Map<List<String>, bool> values = <List<String>, bool>{
+  test('AndroidDevice supports profile/release mode on arm and x64 targets '
+      'abi and abiList', () async {
+    // The format is [ABI, ABI list]: expected release mode support.
+    final values = <List<String>, bool>{
       <String>['x86_64', 'unknown']: true,
-      <String>['x86', 'unknown']: false,
-      // The default ABI is arm32
-      <String>['???', 'unknown']: true,
+      <String>['armeabi-v7a', 'unknown']: true,
       <String>['arm64-v8a', 'arm64-v8a,']: true,
       // The Kindle Fire runs 32 bit apps on 64 bit hardware.
       <String>['arm64-v8a', 'arm']: true,
@@ -117,9 +115,10 @@ void main() {
         processManager: FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
             command: const <String>['adb', '-s', '1234', 'shell', 'getprop'],
-            stdout: '[ro.product.cpu.abi]: [${entry.key.first}]\n'
-              '[ro.product.cpu.abilist]: [${entry.key.last}]'
-          )
+            stdout:
+                '[ro.product.cpu.abi]: [${entry.key.first}]\n'
+                '[ro.product.cpu.abilist]: [${entry.key.last}]',
+          ),
         ]),
       );
 
@@ -131,57 +130,65 @@ void main() {
     }
   });
 
-  testWithoutContext('AndroidDevice can detect local emulator for known types', () async {
+  test('AndroidDevice can detect local emulator for known types', () async {
     for (final String hardware in kKnownHardware.keys) {
       final AndroidDevice device = setUpAndroidDevice(
         processManager: FakeProcessManager.list(<FakeCommand>[
           FakeCommand(
-            command: const <String>[
-              'adb', '-s', '1234', 'shell', 'getprop',
-            ],
-            stdout: '[ro.hardware]: [$hardware]\n'
-              '[ro.build.characteristics]: [unused]'
+            command: const <String>['adb', '-s', '1234', 'shell', 'getprop'],
+            stdout:
+                '[ro.hardware]: [$hardware]\n'
+                '[ro.build.characteristics]: [unused]',
           ),
-        ])
+        ]),
       );
 
       expect(await device.isLocalEmulator, kKnownHardware[hardware] == HardwareType.emulator);
     }
   });
 
-  testWithoutContext('AndroidDevice can detect unknown hardware', () async {
+  test('AndroidDevice can detect unknown hardware', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
-          command: <String>[
-            'adb', '-s', '1234', 'shell', 'getprop',
-          ],
-          stdout: '[ro.hardware]: [unknown]\n'
-            '[ro.build.characteristics]: [att]'
+          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+          stdout:
+              '[ro.hardware]: [unknown]\n'
+              '[ro.build.characteristics]: [att]',
         ),
-      ])
+      ]),
     );
 
     expect(await device.isLocalEmulator, false);
   });
 
-  testWithoutContext('AndroidDevice can detect unknown emulator', () async {
+  test('AndroidDevice can detect unknown emulator', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
-          command: <String>[
-            'adb', '-s', '1234', 'shell', 'getprop',
-          ],
-          stdout: '[ro.hardware]: [unknown]\n'
-            '[ro.build.characteristics]: [att,emulator]'
+          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+          stdout:
+              '[ro.hardware]: [unknown]\n'
+              '[ro.build.characteristics]: [att,emulator]',
         ),
-      ])
+      ]),
     );
 
     expect(await device.isLocalEmulator, true);
   });
 
-  testWithoutContext('isSupportedForProject is true on module project', () async {
+  test('isSupported is false for x86 devices', () async {
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      const FakeCommand(
+        command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+        stdout: '[ro.product.cpu.abi]: [x86]',
+      ),
+    ]);
+    final AndroidDevice device = setUpAndroidDevice(processManager: processManager);
+    expect(await device.isSupported(), false);
+  });
+
+  test('isSupportedForProject is true on module project', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     fileSystem.file('pubspec.yaml')
       ..createSync()
@@ -191,24 +198,24 @@ name: example
 flutter:
   module: {}
 ''');
-    fileSystem.file('.packages').createSync();
     final FlutterProject flutterProject = FlutterProjectFactory(
       fileSystem: fileSystem,
       logger: BufferLogger.test(),
+      config: FakeConfig(),
     ).fromDirectory(fileSystem.currentDirectory);
     final AndroidDevice device = setUpAndroidDevice(fileSystem: fileSystem);
 
     expect(device.isSupportedForProject(flutterProject), true);
   });
 
-  testWithoutContext('isSupportedForProject is true with editable host app', () async {
+  test('isSupportedForProject is true with editable host app', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     fileSystem.directory('android').createSync();
     final FlutterProject flutterProject = FlutterProjectFactory(
       fileSystem: fileSystem,
       logger: BufferLogger.test(),
+      config: FakeConfig(),
     ).fromDirectory(fileSystem.currentDirectory);
 
     final AndroidDevice device = setUpAndroidDevice(fileSystem: fileSystem);
@@ -216,13 +223,13 @@ flutter:
     expect(device.isSupportedForProject(flutterProject), true);
   });
 
-  testWithoutContext('isSupportedForProject is false with no host app and no module', () async {
+  test('isSupportedForProject is false with no host app and no module', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     fileSystem.file('pubspec.yaml').createSync();
-    fileSystem.file('.packages').createSync();
     final FlutterProject flutterProject = FlutterProjectFactory(
       fileSystem: fileSystem,
       logger: BufferLogger.test(),
+      config: FakeConfig(),
     ).fromDirectory(fileSystem.currentDirectory);
 
     final AndroidDevice device = setUpAndroidDevice(fileSystem: fileSystem);
@@ -230,24 +237,24 @@ flutter:
     expect(device.isSupportedForProject(flutterProject), false);
   });
 
-  testWithoutContext('AndroidDevice returns correct ID for responsive emulator', () async {
+  test('AndroidDevice returns correct ID for responsive emulator', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', 'emulator-5555', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [goldfish]'
-        )
+          stdout: '[ro.hardware]: [goldfish]',
+        ),
       ]),
       id: 'emulator-5555',
       androidConsoleSocketFactory: (String host, int port) async =>
-        FakeWorkingAndroidConsoleSocket('dummyEmulatorId'),
+          FakeWorkingAndroidConsoleSocket('dummyEmulatorId'),
     );
 
     expect(await device.emulatorId, equals('dummyEmulatorId'));
   });
 
-  testWithoutContext('AndroidDevice does not create socket for non-emulator devices', () async {
-    bool socketWasCreated = false;
+  test('AndroidDevice does not create socket for non-emulator devices', () async {
+    var socketWasCreated = false;
 
     // Still use an emulator-looking ID so we can be sure the failure is due
     // to the isLocalEmulator field and not because the ID doesn't contain a
@@ -257,31 +264,12 @@ flutter:
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', 'emulator-5555', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [samsungexynos7420]'
-        )
+          stdout: '[ro.hardware]: [samsungexynos7420]',
+        ),
       ]),
       androidConsoleSocketFactory: (String host, int port) async {
         socketWasCreated = true;
-        throw 'Socket was created for non-emulator';
-      }
-    );
-
-    expect(await device.emulatorId, isNull);
-    expect(socketWasCreated, isFalse);
-  });
-
-  testWithoutContext('AndroidDevice does not create socket for emulators with no port', () async {
-    bool socketWasCreated = false;
-    final AndroidDevice device = setUpAndroidDevice(
-      processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [goldfish]'
-        )
-      ]),
-      androidConsoleSocketFactory: (String host, int port) async {
-        socketWasCreated = true;
-        throw 'Socket was created for emulator without port in ID';
+        throw Exception('Socket was created for non-emulator');
       },
     );
 
@@ -289,13 +277,32 @@ flutter:
     expect(socketWasCreated, isFalse);
   });
 
-  testWithoutContext('AndroidDevice.emulatorId is null for connection error', () async {
+  test('AndroidDevice does not create socket for emulators with no port', () async {
+    var socketWasCreated = false;
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [goldfish]'
-        )
+          stdout: '[ro.hardware]: [goldfish]',
+        ),
+      ]),
+      androidConsoleSocketFactory: (String host, int port) async {
+        socketWasCreated = true;
+        throw Exception('Socket was created for emulator without port in ID');
+      },
+    );
+
+    expect(await device.emulatorId, isNull);
+    expect(socketWasCreated, isFalse);
+  });
+
+  test('AndroidDevice.emulatorId is null for connection error', () async {
+    final AndroidDevice device = setUpAndroidDevice(
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(
+          command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
+          stdout: '[ro.hardware]: [goldfish]',
+        ),
       ]),
       androidConsoleSocketFactory: (String host, int port) => throw Exception('Fake socket error'),
     );
@@ -303,50 +310,77 @@ flutter:
     expect(await device.emulatorId, isNull);
   });
 
-  testWithoutContext('AndroidDevice.emulatorId is null for unresponsive device', () async {
+  test('AndroidDevice.emulatorId is null for unresponsive device', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [goldfish]'
-        )
+          stdout: '[ro.hardware]: [goldfish]',
+        ),
       ]),
       androidConsoleSocketFactory: (String host, int port) async =>
-        FakeUnresponsiveAndroidConsoleSocket(),
+          FakeUnresponsiveAndroidConsoleSocket(),
     );
 
     expect(await device.emulatorId, isNull);
   });
 
-  testWithoutContext('AndroidDevice.emulatorId is null on early disconnect', () async {
+  test('AndroidDevice.emulatorId is null on early disconnect', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', '1234', 'shell', 'getprop'],
-          stdout: '[ro.hardware]: [goldfish]'
-        )
+          stdout: '[ro.hardware]: [goldfish]',
+        ),
       ]),
       androidConsoleSocketFactory: (String host, int port) async =>
-        FakeDisconnectingAndroidConsoleSocket()
+          FakeDisconnectingAndroidConsoleSocket(),
     );
 
     expect(await device.emulatorId, isNull);
   });
 
-  testWithoutContext('AndroidDevice lastLogcatTimestamp returns null if shell command failed', () async {
+  test('AndroidConsole handles socket.done completing with a SocketException', () async {
+    final doneCompleter = Completer<void>();
+    final socket = FakeWorkingAndroidConsoleSocket('dummyEmulatorId', done: doneCompleter.future);
+    final console = AndroidConsole(socket);
+    await console.connect();
+
+    doneCompleter.completeError(
+      const SocketException(
+        'Error event raised in event handler : error condition has been reset',
+        port: 0,
+      ),
+    );
+    await pumpEventQueue();
+
+    expect(await console.getAvdName(), equals('dummyEmulatorId'));
+    console.destroy();
+  });
+
+  test('AndroidDevice clearLogs does not crash', () async {
+    final AndroidDevice device = setUpAndroidDevice(
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        const FakeCommand(command: <String>['adb', '-s', '1234', 'logcat', '-c'], exitCode: 1),
+      ]),
+    );
+    device.clearLogs();
+  });
+
+  test('AndroidDevice lastLogcatTimestamp returns null if shell command failed', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time', '-t', '1'],
           exitCode: 1,
-        )
-      ])
+        ),
+      ]),
     );
 
     expect(await device.lastLogcatTimestamp(), isNull);
   });
 
-  testWithoutContext('AndroidDevice AdbLogReaders for past+future and future logs are not the same', () async {
+  test('AndroidDevice AdbLogReaders for past+future and future logs are not the same', () async {
     final AndroidDevice device = setUpAndroidDevice(
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
@@ -355,12 +389,23 @@ flutter:
           exitCode: 1,
         ),
         const FakeCommand(
-          command: <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time', '-s', 'flutter'],
+          command: <String>[
+            'adb',
+            '-s',
+            '1234',
+            'shell',
+            '-x',
+            'logcat',
+            '-v',
+            'time',
+            '-s',
+            'flutter',
+          ],
         ),
         const FakeCommand(
           command: <String>['adb', '-s', '1234', 'shell', '-x', 'logcat', '-v', 'time'],
-        )
-      ])
+        ),
+      ]),
     );
 
     final DeviceLogReader pastLogReader = await device.getLogReader(includePastLogs: true);
@@ -372,8 +417,8 @@ flutter:
     expect(defaultLogReader, equals(await device.getLogReader()));
   });
 
-  testWithoutContext('Can parse adb shell dumpsys info', () {
-    const String exampleOutput = r'''
+  test('Can parse adb shell dumpsys info', () {
+    const exampleOutput = r'''
 Applications Memory Usage (in Kilobytes):
 Uptime: 441088659 Realtime: 521464097
 
@@ -456,20 +501,208 @@ Uptime: 441088659 Realtime: 521464097
     // contains identifier for platform in memory info.
     expect(json, containsPair('platform', 'Android'));
   });
+
+  // Regression test for https://github.com/flutter/flutter/issues/196292.
+  test('Can parse adb shell dumpsys info with Pss and Rss columns', () {
+    const exampleOutput = r'''
+Applications Memory Usage (in Kilobytes):
+Uptime: 531675142 Realtime: 626068851
+
+** MEMINFO in pid 24205 [com.example.official_demo] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap    22669    22644        4       23    24300    35148    19447    12320
+  Dalvik Heap     3038     1292       68       11     8300    27038     2462    24576
+ Dalvik Other     1292     1272        0        0     2052
+        Stack     1224     1224        0        0     1232
+       Ashmem       20        0        0        0     1664
+      Gfx dev      556      556        0        0      560
+    Other dev       25        0       24        0      812
+     .so mmap     4176      636       64        9    61020
+    .jar mmap      988        0        0        0    49988
+    .apk mmap    11417    11344        0        0    13248
+    .ttf mmap    11085        0    10808        0    12684
+    .dex mmap        9        0        0        0     1388
+    .oat mmap      222        0        0        0    14880
+    .art mmap     1121      480        8       58    16884
+   Other mmap     4843        4     4828        0     5756
+   EGL mtrack    60138    60138        0        0    60138
+    GL mtrack      768      768        0        0      768
+        Memfd        4        4        0        0        4
+      Unknown     5596     5500       88        3     6488
+        TOTAL   129295   105862    15892      104   282166    62186    21909    36896
+
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:     1780                          25184
+         Native Heap:    22644                          24300
+                Code:    22868                         153224
+               Stack:     1224                           1232
+            Graphics:    61462                          61466
+       Private Other:    11776
+              System:     7541
+             Unknown:                                   16760
+
+           TOTAL PSS:   129295            TOTAL RSS:   282166       TOTAL SWAP PSS:      104
+
+ Objects
+               Views:        6         ViewRootImpl:        1
+         AppContexts:        6           Activities:        1
+              Assets:       33        AssetManagers:        0
+       Local Binders:       31        Proxy Binders:       93
+       Parcel memory:       11         Parcel count:       42
+    Death Recipients:        2             WebViews:        0
+
+ SQL
+         MEMORY_USED:        0
+  PAGECACHE_OVERFLOW:        0          MALLOC_SIZE:        0
+''';
+
+    final AndroidMemoryInfo result = parseMeminfoDump(exampleOutput);
+
+    // Only the Pss values are used; the Rss column is ignored.
+    expect(result.realTime, 626068851);
+    expect(result.javaHeap, 1780);
+    expect(result.nativeHeap, 22644);
+    expect(result.code, 22868);
+    expect(result.stack, 1224);
+    expect(result.graphics, 61462);
+    expect(result.privateOther, 11776);
+    expect(result.system, 7541);
+
+    // Matches the TOTAL PSS reported by dumpsys.
+    expect(result.toJson(), containsPair('Total', 129295));
+  });
+
+  test('AndroidDevice stopApp does nothing if app is not passed', () async {
+    final AndroidDevice device = setUpAndroidDevice();
+
+    expect(await device.stopApp(null), isFalse);
+  });
+
+  test(
+    'AdbLogReader.provideVmService catches any RPCError due to VM service disconnection by text',
+    () async {
+      final logger = BufferLogger.test();
+      final vmService = FlutterVmService(_MyFakeVmServiceConnectionDisposedText());
+      final logReader = AdbLogReader.test(FakeProcess(), 'foo', logger);
+      await logReader.provideVmService(vmService);
+      expect(
+        logger.traceText,
+        'VmService.getVm call failed: null: (-32000) '
+        'Service connection disposed\n',
+      );
+      expect(
+        logger.errorText,
+        'An error occurred when setting up filtering for adb logs. '
+        'Unable to communicate with the VM service.\n',
+      );
+    },
+  );
+
+  test(
+    'AdbLogReader.provideVmService catches any RPCError due to VM service disconnection by code',
+    () async {
+      final logger = BufferLogger.test();
+      final vmService = FlutterVmService(_MyFakeVmServiceConnectionDisposedCode());
+      final logReader = AdbLogReader.test(FakeProcess(), 'foo', logger);
+      await logReader.provideVmService(vmService);
+      expect(
+        logger.traceText,
+        'VmService.getVm call failed: null: (-32010) '
+        'Dummy text not matched\n',
+      );
+      expect(
+        logger.errorText,
+        'An error occurred when setting up filtering for adb logs. '
+        'Unable to communicate with the VM service.\n',
+      );
+    },
+  );
+
+  test('AdbLogReader filters logs by default (adbLogFiltering = true)', () async {
+    final logger = BufferLogger.test();
+    final logReader = AdbLogReader.test(
+      FakeProcess(
+        stdout: utf8.encode(
+          '05-12 00:00:00.000 I/some_tag( 123): secret log\n'
+          '05-12 00:00:00.000 I/flutter( 123): allowed log\n',
+        ),
+      ),
+      'foo',
+      logger,
+    );
+    final List<String> receivedLines = [];
+    final StreamSubscription<String> subscription = logReader.logLines.listen(receivedLines.add);
+
+    await Future<void>.delayed(Duration.zero);
+    await subscription.cancel();
+
+    expect(receivedLines, isNot(contains('I/some_tag( 123): secret log')));
+    expect(receivedLines, contains('I/flutter( 123): allowed log'));
+  });
+
+  test('AdbLogReader does not filter logs if adbLogFiltering = false', () async {
+    final logger = BufferLogger.test();
+    final logReader = AdbLogReader.test(
+      FakeProcess(
+        stdout: utf8.encode(
+          '05-12 00:00:00.000 I/some_tag( 123): secret log\n'
+          '05-12 00:00:00.000 I/flutter( 123): allowed log\n',
+        ),
+      ),
+      'foo',
+      logger,
+      adbLogFiltering: false,
+    );
+    final List<String> receivedLines = [];
+    final StreamSubscription<String> subscription = logReader.logLines.listen(receivedLines.add);
+
+    await Future<void>.delayed(Duration.zero);
+    await subscription.cancel();
+
+    expect(receivedLines, contains('I/some_tag( 123): secret log'));
+    expect(receivedLines, contains('I/flutter( 123): allowed log'));
+  });
+}
+
+/// A mock VM Service that throws a generic [RPCErrorKind.kServerError] error
+/// with the text "Service connection disposed".
+///
+/// This is the way these errors are currently sent (as of Feb 2025) but are
+/// planned to be migrated to their own error code (see
+/// [_MyFakeVmServiceConnectionDisposedCode]) soon.
+class _MyFakeVmServiceConnectionDisposedText extends Fake implements VmService {
+  @override
+  Future<VM> getVM() async {
+    throw RPCError(null, RPCErrorKind.kServerError.code, 'Service connection disposed');
+  }
+}
+
+/// A mock VM Service that throws a [RPCErrorKind.kConnectionDisposed] error.
+class _MyFakeVmServiceConnectionDisposedCode extends Fake implements VmService {
+  @override
+  Future<VM> getVM() async {
+    throw RPCError(null, RPCErrorKind.kConnectionDisposed.code, 'Dummy text not matched');
+  }
 }
 
 AndroidDevice setUpAndroidDevice({
-  String id,
-  AndroidSdk androidSdk,
-  FileSystem fileSystem,
-  ProcessManager processManager,
-  Platform platform,
+  String? id,
+  AndroidSdk? androidSdk,
+  FileSystem? fileSystem,
+  ProcessManager? processManager,
+  Platform? platform,
   AndroidConsoleSocketFactory androidConsoleSocketFactory = kAndroidConsoleSocketFactory,
 }) {
   androidSdk ??= FakeAndroidSdk();
-  return AndroidDevice(id ?? '1234',
+  return AndroidDevice(
+    id ?? '1234',
+    modelID: 'TestModel',
     logger: BufferLogger.test(),
-    platform: platform ?? FakePlatform(operatingSystem: 'linux'),
+    platform: platform ?? FakePlatform(),
     androidSdk: androidSdk,
     fileSystem: fileSystem ?? MemoryFileSystem.test(),
     processManager: processManager ?? FakeProcessManager.any(),
@@ -482,7 +715,7 @@ class FakeAndroidSdk extends Fake implements AndroidSdk {
   String get adbPath => 'adb';
 }
 
-const String kAdbShellGetprop = '''
+const kAdbShellGetprop = '''
 [dalvik.vm.dex2oat-Xms]: [64m]
 [dalvik.vm.dex2oat-Xmx]: [512m]
 [dalvik.vm.heapsize]: [384m]
@@ -643,7 +876,8 @@ const String kAdbShellGetprop = '''
 /// A mock Android Console that presents a connection banner and responds to
 /// "avd name" requests with the supplied name.
 class FakeWorkingAndroidConsoleSocket extends Fake implements Socket {
-  FakeWorkingAndroidConsoleSocket(this.avdName) {
+  FakeWorkingAndroidConsoleSocket(this.avdName, {Future<void>? done})
+    : done = done ?? Completer<void>().future {
     _controller.add('Android Console: Welcome!\n');
     // Include OK in the same packet here. In the response to "avd name"
     // it's sent alone to ensure both are handled.
@@ -651,10 +885,14 @@ class FakeWorkingAndroidConsoleSocket extends Fake implements Socket {
   }
 
   final String avdName;
-  final StreamController<String> _controller = StreamController<String>();
+  final _controller = StreamController<String>();
 
   @override
-  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) => _controller.stream as Stream<E>;
+  final Future<void> done;
+
+  @override
+  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) =>
+      _controller.stream as Stream<E>;
 
   @override
   void add(List<int> data) {
@@ -665,26 +903,30 @@ class FakeWorkingAndroidConsoleSocket extends Fake implements Socket {
       // as part of the previous text to ensure both are handled.
       _controller.add('OK\n');
     } else {
-      throw 'Unexpected command $text';
+      throw Exception('Unexpected command $text');
     }
   }
 
   @override
-  void destroy() { }
+  void destroy() {}
 }
 
 /// An Android console socket that drops all input and returns no output.
 class FakeUnresponsiveAndroidConsoleSocket extends Fake implements Socket {
-  final StreamController<String> _controller = StreamController<String>();
+  final _controller = StreamController<String>();
 
   @override
-  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) => _controller.stream as Stream<E>;
+  final Future<void> done = Completer<void>().future;
+
+  @override
+  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) =>
+      _controller.stream as Stream<E>;
 
   @override
   void add(List<int> data) {}
 
   @override
-  void destroy() { }
+  void destroy() {}
 }
 
 /// An Android console socket that drops all input and returns no output.
@@ -696,10 +938,14 @@ class FakeDisconnectingAndroidConsoleSocket extends Fake implements Socket {
     _controller.add('Android Console: Some intro text\nOK\n');
   }
 
-  final StreamController<String> _controller = StreamController<String>();
+  final _controller = StreamController<String>();
 
   @override
-  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) => _controller.stream as Stream<E>;
+  final Future<void> done = Completer<void>().future;
+
+  @override
+  Stream<E> asyncMap<E>(FutureOr<E> Function(Uint8List event) convert) =>
+      _controller.stream as Stream<E>;
 
   @override
   void add(List<int> data) {
@@ -707,5 +953,5 @@ class FakeDisconnectingAndroidConsoleSocket extends Fake implements Socket {
   }
 
   @override
-  void destroy() { }
+  void destroy() {}
 }

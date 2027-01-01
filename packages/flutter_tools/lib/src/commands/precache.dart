@@ -2,91 +2,114 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
-import 'package:meta/meta.dart';
-
 import '../base/common.dart';
 import '../base/logger.dart';
+import '../base/os.dart';
 import '../base/platform.dart';
 import '../cache.dart';
+import '../experimental/extension_artifact_manager.dart';
 import '../features.dart';
 import '../runner/flutter_command.dart';
 
 /// The flutter precache command allows downloading of cache artifacts without
 /// the use of device/artifact autodetection.
-class PrecacheCommand extends FlutterCommand {
+class PrecacheCommand extends FlutterCommand<FlutterCommandContext> {
   PrecacheCommand({
-    bool verboseHelp = false,
-    @required Cache cache,
-    @required Platform platform,
-    @required Logger logger,
-    @required FeatureFlags featureFlags,
-  }) : _cache = cache,
-       _platform = platform,
-       _logger = logger,
-       _featureFlags = featureFlags {
-    argParser.addFlag('all-platforms', abbr: 'a', negatable: false,
-        help: 'Precache artifacts for all host platforms.');
-    argParser.addFlag('force', abbr: 'f', negatable: false,
-        help: 'Force re-downloading of artifacts.');
-    argParser.addFlag('android', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for Android development.',
-        hide: !verboseHelp);
-    argParser.addFlag('android_gen_snapshot', negatable: true, defaultsTo: false,
-        help: 'Precache gen_snapshot for Android development.',
-        hide: !verboseHelp);
-    argParser.addFlag('android_maven', negatable: true, defaultsTo: false,
-        help: 'Precache Gradle dependencies for Android development.',
-        hide: !verboseHelp);
-    argParser.addFlag('android_internal_build', negatable: true, defaultsTo: false,
-        help: 'Precache dependencies for internal Android development.',
-        hide: !verboseHelp);
-    argParser.addFlag('ios', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for iOS development.');
-    argParser.addFlag('web', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for web development.');
-    argParser.addFlag('linux', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for Linux desktop development.');
-    argParser.addFlag('windows', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for Windows desktop development.');
-    argParser.addFlag('winuwp', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for Windows UWP desktop development.');
-    argParser.addFlag('macos', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for macOS desktop development.');
-    argParser.addFlag('fuchsia', negatable: true, defaultsTo: false,
-        help: 'Precache artifacts for Fuchsia development.');
-    argParser.addFlag('universal', negatable: true, defaultsTo: true,
-        help: 'Precache artifacts required for any development platform.');
-    argParser.addFlag('flutter_runner', negatable: true, defaultsTo: false,
-        help: 'Precache the flutter runner artifacts.', hide: !verboseHelp);
-    argParser.addFlag('use-unsigned-mac-binaries', negatable: true, defaultsTo: false,
-        help: 'Precache the unsigned macOS binaries when available.', hide: !verboseHelp);
+    required super.context,
+    this._extensionArtifactManager,
+    super.verboseHelp = false,
+  }) {
+    argParser.addFlag(
+      'all-platforms',
+      abbr: 'a',
+      negatable: false,
+      help: 'Precache artifacts for all host platforms.',
+      aliases: const <String>['all'],
+    );
+    argParser.addFlag(
+      'force',
+      abbr: 'f',
+      negatable: false,
+      help: 'Force re-downloading of artifacts.',
+    );
+    argParser.addFlag(
+      'android',
+      help: 'Precache artifacts for Android development.',
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
+      'android_gen_snapshot',
+      help: 'Precache gen_snapshot for Android development.',
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
+      'android_maven',
+      help: 'Precache Gradle dependencies for Android development.',
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
+      'android_internal_build',
+      help: 'Precache dependencies for internal Android development.',
+      hide: !verboseHelp,
+    );
+    argParser.addFlag('ios', help: 'Precache artifacts for iOS development.');
+    argParser.addFlag('web', help: 'Precache artifacts for web development.');
+    argParser.addFlag('linux', help: 'Precache artifacts for Linux desktop development.');
+    argParser.addFlag('windows', help: 'Precache artifacts for Windows desktop development.');
+    argParser.addFlag('macos', help: 'Precache artifacts for macOS desktop development.');
+    argParser.addFlag('fuchsia', help: 'Precache artifacts for Fuchsia development.');
+    argParser.addFlag(
+      'universal',
+      defaultsTo: true,
+      help: 'Precache artifacts required for any development platform.',
+    );
+    argParser.addFlag(
+      'informative',
+      defaultsTo: true,
+      help: 'Precache engine_stamp.json.',
+      negatable: false,
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
+      'flutter_runner',
+      help: 'Precache the flutter runner artifacts.',
+      hide: !verboseHelp,
+    );
+    argParser.addFlag(
+      'use-unsigned-mac-binaries',
+      help: 'Precache the unsigned macOS binaries when available.',
+      hide: !verboseHelp,
+    );
+    argParser.addOption(
+      'host-arch',
+      allowed: const <String>['x64', 'arm64'],
+      help: 'Override the architecture of host artifacts to precache.',
+      hide: !verboseHelp,
+    );
   }
 
-  final Cache _cache;
-  final Logger _logger;
-  final Platform _platform;
-  final FeatureFlags _featureFlags;
+  final ExtensionArtifactManager? _extensionArtifactManager;
 
   @override
-  final String name = 'precache';
+  final name = 'precache';
 
   @override
-  final String description = "Populate the Flutter tool's cache of binary artifacts.\n\n"
-    'If no explicit platform flags are provided, this command will download the artifacts '
-    'for all currently enabled platforms';
+  final description =
+      "Populate the Flutter tool's cache of binary artifacts.\n\n"
+      'If no explicit platform flags are provided, this command will download the artifacts '
+      'for every platform enabled by the current host and Flutter configuration. '
+      'Use "flutter config --list" to see explicit platform settings; "(Not set)" uses the '
+      'default for the current host.';
+
+  @override
+  final String category = FlutterCommandCategory.sdk;
 
   @override
   bool get shouldUpdateCache => false;
 
   /// Some flags are umbrella names that expand to include multiple artifacts.
-  static const Map<String, List<String>> _expandedArtifacts = <String, List<String>>{
-    'android': <String>[
-      'android_gen_snapshot',
-      'android_maven',
-      'android_internal_build',
-    ]
+  static const _expandedArtifacts = <String, List<String>>{
+    'android': <String>['android_gen_snapshot', 'android_maven', 'android_internal_build'],
   };
 
   /// Returns a reverse mapping of _expandedArtifacts, from child artifact name
@@ -94,8 +117,7 @@ class PrecacheCommand extends FlutterCommand {
   Map<String, String> _umbrellaForArtifactMap() {
     return <String, String>{
       for (final MapEntry<String, List<String>> entry in _expandedArtifacts.entries)
-        for (final String childArtifactName in entry.value)
-          childArtifactName: entry.key
+        for (final String childArtifactName in entry.value) childArtifactName: entry.key,
     };
   }
 
@@ -104,10 +126,10 @@ class PrecacheCommand extends FlutterCommand {
   /// If an umbrella is chosen, its children will be included as well.
   Set<String> _explicitArtifactSelections() {
     final Map<String, String> umbrellaForArtifact = _umbrellaForArtifactMap();
-    final Set<String> selections = <String>{};
-    bool explicitlySelected(String name) => boolArg(name) && argResults.wasParsed(name);
+    final selections = <String>{};
+    bool explicitlySelected(String name) => boolArg(name) && argResults!.wasParsed(name);
     for (final DevelopmentArtifact artifact in DevelopmentArtifact.values) {
-      final String umbrellaName = umbrellaForArtifact[artifact.name];
+      final String? umbrellaName = umbrellaForArtifact[artifact.name];
       if (explicitlySelected(artifact.name) ||
           (umbrellaName != null && explicitlySelected(umbrellaName))) {
         selections.add(artifact.name);
@@ -119,11 +141,11 @@ class PrecacheCommand extends FlutterCommand {
   @override
   Future<void> validateCommand() {
     _expandedArtifacts.forEach((String umbrellaName, List<String> childArtifactNames) {
-      if (!argResults.arguments.contains('--no-$umbrellaName')) {
+      if (!argResults!.arguments.contains('--no-$umbrellaName')) {
         return;
       }
-      for (final String childArtifactName in childArtifactNames) {
-        if (argResults.arguments.contains('--$childArtifactName')) {
+      for (final childArtifactName in childArtifactNames) {
+        if (argResults!.arguments.contains('--$childArtifactName')) {
           throwToolExit('--$childArtifactName requires --$umbrellaName');
         }
       }
@@ -134,31 +156,51 @@ class PrecacheCommand extends FlutterCommand {
 
   @override
   Future<FlutterCommandResult> runCommand() async {
+    final FlutterCommandContext(
+      :Cache cache,
+      :FeatureFlags featureFlags,
+      :Logger logger,
+      :Platform platform,
+    ) = context;
     // Re-lock the cache.
-    if (_platform.environment['FLUTTER_ALREADY_LOCKED'] != 'true') {
-      await _cache.lock();
+    if (platform.environment['FLUTTER_ALREADY_LOCKED'] != 'true') {
+      await cache.lock();
     }
-    if (boolArg('force')) {
-      _cache.clearStampFiles();
+    final bool force = boolArg('force');
+    if (force) {
+      cache.clearStampFiles();
     }
 
     final bool includeAllPlatforms = boolArg('all-platforms');
     if (includeAllPlatforms) {
-      _cache.includeAllPlatforms = true;
+      cache.includeAllPlatforms = true;
     }
     if (boolArg('use-unsigned-mac-binaries')) {
-      _cache.useUnsignedMacBinaries = true;
+      cache.useUnsignedMacBinaries = true;
+    }
+    final String? hostArch = stringArg('host-arch');
+    if (hostArch != null) {
+      final HostPlatform? overridePlatform = HostPlatform.fromOsAndArch(
+        platform.operatingSystem,
+        hostArch,
+      );
+      if (overridePlatform == null) {
+        throwToolExit(
+          'Unsupported host architecture "$hostArch" for OS "${platform.operatingSystem}"',
+        );
+      }
+      cache.osUtils.hostPlatformOverride = overridePlatform;
     }
     final Set<String> explicitlyEnabled = _explicitArtifactSelections();
-    _cache.platformOverrideArtifacts = explicitlyEnabled;
+    cache.platformOverrideArtifacts = explicitlyEnabled;
 
     // If the user did not provide any artifact flags, then download
     // all artifacts that correspond to an enabled platform.
     final bool downloadDefaultArtifacts = explicitlyEnabled.isEmpty;
     final Map<String, String> umbrellaForArtifact = _umbrellaForArtifactMap();
-    final Set<DevelopmentArtifact> requiredArtifacts = <DevelopmentArtifact>{};
+    final requiredArtifacts = <DevelopmentArtifact>{};
     for (final DevelopmentArtifact artifact in DevelopmentArtifact.values) {
-      if (artifact.feature != null && !_featureFlags.isEnabled(artifact.feature)) {
+      if (artifact.feature != null && !featureFlags.isEnabled(artifact.feature!)) {
         continue;
       }
 
@@ -167,10 +209,39 @@ class PrecacheCommand extends FlutterCommand {
         requiredArtifacts.add(artifact);
       }
     }
-    if (!await _cache.isUpToDate()) {
-      await _cache.updateAll(requiredArtifacts);
-    } else {
-      _logger.printStatus('Already up-to-date.');
+    final bool cacheUpToDate = await cache.isUpToDate();
+    if (!cacheUpToDate) {
+      await cache.updateAll(requiredArtifacts);
+    }
+    var downloadedExtensionArtifacts = false;
+    if (_extensionArtifactManager != null) {
+      final Set<String>? targetPlatforms;
+      if (includeAllPlatforms || downloadDefaultArtifacts) {
+        // Built-in DevelopmentArtifact flags do not enumerate out-of-tree extension
+        // target platforms, so pass null on default or --all-platforms runs to let
+        // active extensions precache their own target platforms for this host.
+        targetPlatforms = null;
+      } else {
+        targetPlatforms = <String>{
+          for (final DevelopmentArtifact artifact in requiredArtifacts)
+            if (artifact != DevelopmentArtifact.universal &&
+                artifact != DevelopmentArtifact.informative)
+              switch (umbrellaForArtifact[artifact.name] ?? artifact.name) {
+                'macos' => 'darwin',
+                final String platform => platform,
+              },
+        };
+      }
+      if (targetPlatforms == null || targetPlatforms.isNotEmpty) {
+        final Map<String, ResolvedExtensionArtifact> resolved = await _extensionArtifactManager
+            .ensureArtifactsDownloaded(targetPlatforms: targetPlatforms, force: force);
+        downloadedExtensionArtifacts = resolved.values.any(
+          (ResolvedExtensionArtifact artifact) => artifact.downloaded,
+        );
+      }
+    }
+    if (cacheUpToDate && !downloadedExtensionArtifacts) {
+      logger.printStatus('Already up-to-date.');
     }
     return FlutterCommandResult.success();
   }

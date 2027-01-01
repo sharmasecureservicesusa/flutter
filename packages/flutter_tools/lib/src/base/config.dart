@@ -23,17 +23,53 @@ class Config {
   /// `.flutter_$name` already exists there. On other platforms the
   /// configuration file will always be a file named `.flutter_$name` in the
   /// home directory.
+  ///
+  /// Uses some good default behaviours:
+  /// - deletes the file if it's not valid JSON
+  /// - reports an empty config in that case
+  /// - logs and catches any exceptions
   factory Config(
     String name, {
     required FileSystem fileSystem,
     required Logger logger,
     required Platform platform,
-    bool deleteFileOnFormatException = true
+  }) {
+    return Config._common(name, fileSystem: fileSystem, logger: logger, platform: platform);
+  }
+
+  /// Similar to the default config constructor, but with some different
+  /// behaviours:
+  /// - will not delete the config if it's not valid JSON
+  /// - will log but also rethrow any exceptions while loading the JSON, so
+  ///   you can actually detect whether something went wrong
+  ///
+  /// Useful if you want some more control.
+  factory Config.managed(
+    String name, {
+    required FileSystem fileSystem,
+    required Logger logger,
+    required Platform platform,
+  }) {
+    return Config._common(
+      name,
+      fileSystem: fileSystem,
+      logger: logger,
+      platform: platform,
+      managed: true,
+    );
+  }
+
+  factory Config._common(
+    String name, {
+    required FileSystem fileSystem,
+    required Logger logger,
+    required Platform platform,
+    bool managed = false,
   }) {
     final String filePath = _configPath(platform, fileSystem, name);
     final File file = fileSystem.file(filePath);
     file.parent.createSync(recursive: true);
-    return Config.createForTesting(file, logger, deleteFileOnFormatException: deleteFileOnFormatException);
+    return Config.createForTesting(file, logger, managed: managed);
   }
 
   /// Constructs a new [Config] object from a file called [name] in
@@ -44,19 +80,21 @@ class Config {
     String name = 'test',
     Directory? directory,
     Logger? logger,
-    bool deleteFileOnFormatException = true
+    bool managed = false,
   }) {
     directory ??= MemoryFileSystem.test().directory('/');
     return Config.createForTesting(
       directory.childFile('.${kConfigDir}_$name'),
       logger ?? BufferLogger.test(),
-      deleteFileOnFormatException: deleteFileOnFormatException
+      managed: managed,
     );
   }
 
   /// Test only access to the Config constructor.
   @visibleForTesting
-  Config.createForTesting(File file, Logger logger, {bool deleteFileOnFormatException = true}) : _file = file, _logger = logger {
+  Config.createForTesting(File file, Logger logger, {bool managed = false})
+    : _file = file,
+      _logger = logger {
     if (!_file.existsSync()) {
       return;
     }
@@ -68,20 +106,30 @@ class Config {
       _logger
         ..printError('Failed to decode preferences in ${_file.path}.')
         ..printError(
-            'You may need to reapply any previously saved configuration '
-            'with the "flutter config" command.',
+          'You may need to reapply any previously saved configuration '
+          'with the "flutter config" command.',
         );
 
-      if (deleteFileOnFormatException) {
-        _file.deleteSync();
+      if (managed) {
+        rethrow;
+      } else {
+        try {
+          _file.deleteSync();
+        } on FileSystemException {
+          // ignore
+        }
       }
     } on Exception catch (err) {
       _logger
         ..printError('Could not read preferences in ${file.path}.\n$err')
         ..printError(
-            'You may need to resolve the error above and reapply any previously '
-            'saved configuration with the "flutter config" command.',
+          'You may need to resolve the error above and reapply any previously '
+          'saved configuration with the "flutter config" command.',
         );
+
+      if (managed) {
+        rethrow;
+      }
     }
   }
 
@@ -90,19 +138,19 @@ class Config {
   /// Configs will be written to the user's config path. If there is already a
   /// file with the name `.${kConfigDir}_$name` in the user's home path, that
   /// file will be used instead.
-  static const String kConfigDir = 'flutter';
+  static const kConfigDir = 'flutter';
 
   /// Environment variable specified in the XDG Base Directory
   /// [specification](https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html)
   /// to specify the user's configuration directory.
-  static const String kXdgConfigHome = 'XDG_CONFIG_HOME';
+  static const kXdgConfigHome = 'XDG_CONFIG_HOME';
 
   /// Fallback directory in the user's home directory if `XDG_CONFIG_HOME` is
   /// not defined.
-  static const String kXdgConfigFallback = '.config';
+  static const kXdgConfigFallback = '.config';
 
   /// The default name for the Flutter config file.
-  static const String kFlutterSettings = 'settings';
+  static const kFlutterSettings = 'settings';
 
   final Logger _logger;
 
@@ -138,24 +186,31 @@ class Config {
   //
   // If the searched environment variables are not set, '.' is returned instead.
   //
-  // Note that this is different from FileSystemUtils.homeDirPath.
+  // This is different from [FileSystemUtils.homeDirPath].
   static String _userHomePath(Platform platform) {
-    final String envKey = platform.isWindows ? 'APPDATA' : 'HOME';
+    final envKey = platform.isWindows ? 'APPDATA' : 'HOME';
     return platform.environment[envKey] ?? '.';
   }
 
-  static String _configPath(
-      Platform platform, FileSystem fileSystem, String name) {
-    final String homeDirFile =
-        fileSystem.path.join(_userHomePath(platform), '.${kConfigDir}_$name');
+  static String _configPath(Platform platform, FileSystem fileSystem, String name) {
+    final String homeDirFile = fileSystem.path.join(
+      _userHomePath(platform),
+      '.${kConfigDir}_$name',
+    );
     if (platform.isLinux || platform.isMacOS) {
       if (fileSystem.isFileSync(homeDirFile)) {
         return homeDirFile;
       }
-      final String configDir = platform.environment[kXdgConfigHome] ??
+      final String configDir =
+          platform.environment[kXdgConfigHome] ??
           fileSystem.path.join(_userHomePath(platform), '.config', kConfigDir);
       return fileSystem.path.join(configDir, name);
     }
     return homeDirFile;
   }
+}
+
+/// Provides access to [Config].
+abstract interface class ConfigProvider {
+  Config get config;
 }

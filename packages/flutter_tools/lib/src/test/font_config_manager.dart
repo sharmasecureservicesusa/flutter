@@ -5,41 +5,45 @@
 import 'dart:async';
 
 import '../base/file_system.dart';
-import '../globals_null_migrated.dart' as globals;
+import '../base/logger.dart';
+import '../cache.dart';
 
 /// Manages a Font configuration that can be shared across multiple tests.
 class FontConfigManager {
+  FontConfigManager({required this._cache, required this._fs, required this._logger});
+
+  final Cache _cache;
+  final FileSystem _fs;
+  final Logger _logger;
   Directory? _fontsDirectory;
-  File? _cachedFontConfig;
 
   /// Returns a Font configuration that limits font fallback to the artifact
   /// cache directory.
-  File get fontConfigFile {
-    if (_cachedFontConfig != null) {
-      return _cachedFontConfig!;
-    }
-
-    final StringBuffer sb = StringBuffer();
-    sb.writeln('<fontconfig>');
-    sb.writeln('  <dir>${globals.cache.getCacheArtifacts().path}</dir>');
-    sb.writeln('  <cachedir>/var/cache/fontconfig</cachedir>');
-    sb.writeln('</fontconfig>');
-
+  late final File fontConfigFile = () {
     if (_fontsDirectory == null) {
-      _fontsDirectory = globals.fs.systemTempDirectory.createTempSync('flutter_test_fonts.');
-      globals.printTrace('Using this directory for fonts configuration: ${_fontsDirectory!.path}');
+      _fontsDirectory = _fs.systemTempDirectory.createTempSync('flutter_test_fonts.');
+      _logger.printTrace('Using this directory for fonts configuration: ${_fontsDirectory!.path}');
     }
 
-    _cachedFontConfig = globals.fs.file('${_fontsDirectory!.path}/fonts.conf');
-    _cachedFontConfig!.createSync();
-    _cachedFontConfig!.writeAsStringSync(sb.toString());
-    return _cachedFontConfig!;
-  }
+    final File cachedFontConfig = _fs.file('${_fontsDirectory!.path}/fonts.conf');
+    cachedFontConfig.createSync();
+    cachedFontConfig.writeAsStringSync('''
+<fontconfig>
+  <dir>${_cache.getCacheArtifacts().path}</dir>
+  <cachedir>/var/cache/fontconfig</cachedir>
+</fontconfig>
+''');
+    return cachedFontConfig;
+  }();
 
   Future<void> dispose() async {
     if (_fontsDirectory != null) {
-      globals.printTrace('Deleting ${_fontsDirectory!.path}...');
-      await _fontsDirectory!.delete(recursive: true);
+      _logger.printTrace('Deleting ${_fontsDirectory!.path}...');
+      try {
+        await _fontsDirectory!.delete(recursive: true);
+      } on FileSystemException {
+        // Silently exit
+      }
       _fontsDirectory = null;
     }
   }

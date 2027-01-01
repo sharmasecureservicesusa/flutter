@@ -2,30 +2,54 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
+import 'package:flutter_tools/src/base/error_handling_io.dart';
+import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/base/logger.dart';
+import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/flutter_manifest.dart';
-import 'package:flutter_tools/src/globals_null_migrated.dart' as globals;
-import 'package:meta/meta.dart';
 import 'package:yaml/yaml.dart';
 
 import 'common.dart';
+import 'fakes.dart' show FakeSignals;
 
 /// Check if the pubspec.yaml file under the `projectDir` is valid for a plugin project.
-void validatePubspecForPlugin({@required String projectDir, @required String pluginClass, @required List<String> expectedPlatforms, List<String> unexpectedPlatforms = const <String>[], String androidIdentifier, String webFileName}) {
-    final FlutterManifest manifest = FlutterManifest.createFromPath(projectDir+'/pubspec.yaml', fileSystem: globals.fs, logger: globals.logger);
-    final YamlMap platformsMap = YamlMap.wrap(manifest.supportedPlatforms);
-    for (final String platform in expectedPlatforms) {
-      expect(platformsMap[platform], isNotNull);
-      expect(platformsMap[platform]['pluginClass'], pluginClass);
-      if (platform == 'android') {
-        expect(platformsMap[platform]['package'], androidIdentifier);
-      }
-      if (platform == 'web') {
-        expect(platformsMap[platform]['fileName'], webFileName);
-      }
+void validatePubspecForPlugin({
+  required String projectDir,
+  String? pluginClass,
+  bool ffiPlugin = false,
+  required List<String> expectedPlatforms,
+  List<String> unexpectedPlatforms = const <String>[],
+  String? androidIdentifier,
+  FileSystem? fileSystem,
+  Logger? logger,
+  String? webFileName,
+}) {
+  assert(pluginClass != null || ffiPlugin);
+  final FlutterManifest manifest = FlutterManifest.createFromPath(
+    '$projectDir/pubspec.yaml',
+    fileSystem:
+        fileSystem ??
+        ErrorHandlingFileSystem(
+          delegate: LocalFileSystem.test(signals: FakeSignals()),
+          platform: const LocalPlatform(),
+        ),
+    logger: logger ?? BufferLogger.test(),
+  )!;
+  final platformMaps = YamlMap.wrap(manifest.supportedPlatforms!);
+  for (final platform in expectedPlatforms) {
+    expect(platformMaps[platform], isNotNull);
+    final platformMap = platformMaps[platform]! as YamlMap;
+    if (pluginClass != null) {
+      expect(platformMap['pluginClass'], pluginClass);
     }
-    for (final String platform in unexpectedPlatforms) {
-      expect(platformsMap[platform], isNull);
+    if (platform == 'android') {
+      expect(platformMap['package'], androidIdentifier);
     }
+    if (platform == 'web') {
+      expect(platformMap['fileName'], webFileName);
+    }
+  }
+  for (final platform in unexpectedPlatforms) {
+    expect(platformMaps[platform], isNull);
+  }
 }

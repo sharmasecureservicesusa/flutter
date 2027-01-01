@@ -2,357 +2,200 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
-
 import 'dart:async';
 
-import 'package:flutter_tools/src/base/file_system.dart';
+import 'package:flutter_tools/src/artifacts.dart';
 import 'package:flutter_tools/src/base/io.dart';
 import 'package:flutter_tools/src/base/logger.dart';
-import 'package:flutter_tools/src/base/platform.dart';
 import 'package:flutter_tools/src/devtools_launcher.dart';
-import 'package:flutter_tools/src/globals_null_migrated.dart' as globals;
-import 'package:flutter_tools/src/persistent_tool_state.dart';
 import 'package:flutter_tools/src/resident_runner.dart';
 
 import '../src/common.dart';
-import '../src/fake_http_client.dart';
 import '../src/fake_process_manager.dart';
+import '../src/fakes.dart';
 
 void main() {
-  BufferLogger logger;
-  FakePlatform platform;
-  PersistentToolState persistentToolState;
+  (BufferLogger, Artifacts) getTestState() => (BufferLogger.test(), Artifacts.test());
 
-  setUp(() {
-    logger = BufferLogger.test();
-    platform = FakePlatform(environment: <String, String>{});
-
-    final Directory tempDir = globals.fs.systemTempDirectory.createTempSync('devtools_launcher_test');
-    persistentToolState = PersistentToolState.test(
-      directory: tempDir,
-      logger: logger,
-    );
-  });
-
-   testWithoutContext('DevtoolsLauncher does not launch devtools if unable to reach pub.dev', () async {
+  test('DevtoolsLauncher launches DevTools from the SDK and saves the URI', () async {
+    final (BufferLogger logger, Artifacts artifacts) = getTestState();
+    final completer = Completer<void>();
     final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
+      artifacts: artifacts,
       logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.list(<FakeRequest>[
-        FakeRequest(
-          Uri.https('pub.dev', ''),
-          method: HttpMethod.head,
-          response: const FakeResponse(statusCode: HttpStatus.internalServerError),
-        ),
-      ]),
-      processManager: FakeProcessManager.empty(),
-    );
-
-    final DevToolsServerAddress address = await launcher.serve();
-    expect(address, isNull);
-  });
-
-  testWithoutContext('DevtoolsLauncher pings PUB_HOSTED_URL instead of pub.dev for online check', () async {
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: FakePlatform(environment: <String, String>{
-        'PUB_HOSTED_URL': 'https://pub2.dev'
-      }),
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.list(<FakeRequest>[
-        FakeRequest(
-          Uri.https('pub2.dev', ''),
-          method: HttpMethod.head,
-          response: const FakeResponse(statusCode: HttpStatus.internalServerError),
-        ),
-      ]),
-      processManager: FakeProcessManager.empty(),
-    );
-
-    final DevToolsServerAddress address = await launcher.serve();
-    expect(address, isNull);
-  });
-
-  testWithoutContext('DevtoolsLauncher handles an invalid PUB_HOSTED_URL', () async {
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: FakePlatform(environment: <String, String>{
-        'PUB_HOSTED_URL': r'not_an_http_url'
-      }),
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.list(<FakeRequest>[]),
-      processManager: FakeProcessManager.empty(),
-    );
-
-    final DevToolsServerAddress address = await launcher.serve();
-    expect(address, isNull);
-    expect(logger.errorText, contains('PUB_HOSTED_URL was set to an invalid URL: "not_an_http_url".'));
-  });
-
-  testWithoutContext('DevtoolsLauncher launches DevTools through pub and saves the URI', () async {
-    final Completer<void> completer = Completer<void>();
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
+      botDetector: const FakeBotDetector(false),
       processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'activate',
-            'devtools',
-          ],
-          stdout: 'Activated DevTools 0.9.5',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
         FakeCommand(
           command: const <String>[
-            'pub',
-            'global',
-            'run',
+            'Artifact.engineDartBinary',
             'devtools',
             '--no-launch-browser',
+            // TODO(bkonyi): does this need to be removed?
+            // '--print-dtd',
           ],
-          stdout: 'Serving DevTools at http://127.0.0.1:9100\n',
+          stdout: 'Serving DevTools at http://127.0.0.1:9100.\n',
           completer: completer,
         ),
       ]),
     );
 
-    final DevToolsServerAddress address = await launcher.serve();
-    expect(address.host, '127.0.0.1');
-    expect(address.port, 9100);
+    expect(launcher.dtdUri, isNull);
+    expect(launcher.printDtdUri, false);
+    final DevToolsServerAddress? address = await launcher.serve();
+    expect(address?.host, '127.0.0.1');
+    expect(address?.port, 9100);
+    expect(launcher.dtdUri, isNull);
+    expect(launcher.printDtdUri, false);
   });
 
-  testWithoutContext('DevtoolsLauncher launches DevTools in browser', () async {
-    final Completer<void> completer = Completer<void>();
+  // TODO(bkonyi): this test can be removed when DevTools is served from DDS.
+  test('DevtoolsLauncher saves the Dart Tooling Daemon uri', () async {
+    final (BufferLogger logger, Artifacts artifacts) = getTestState();
+    final completer = Completer<void>();
     final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
+      artifacts: artifacts,
       logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
+      botDetector: const FakeBotDetector(false),
       processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'activate',
-            'devtools',
-          ],
-          stdout: 'Activated DevTools 0.9.5',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
         FakeCommand(
           command: const <String>[
-            'pub',
-            'global',
-            'run',
+            'Artifact.engineDartBinary',
             'devtools',
             '--no-launch-browser',
+            '--print-dtd',
           ],
-          stdout: 'Serving DevTools at http://127.0.0.1:9100\n',
+          stdout: '''
+Serving the Dart Tooling Daemon at ws://127.0.0.1:53449/
+Serving DevTools at http://127.0.0.1:9100.
+''',
           completer: completer,
         ),
       ]),
-    );
+    )..printDtdUri = true;
 
-    final DevToolsServerAddress address = await launcher.serve();
-    expect(address.host, '127.0.0.1');
-    expect(address.port, 9100);
+    expect(launcher.dtdUri, isNull);
+    expect(launcher.printDtdUri, true);
+    final DevToolsServerAddress? address = await launcher.serve();
+    expect(address?.host, '127.0.0.1');
+    expect(address?.port, 9100);
+    expect(launcher.dtdUri?.toString(), 'ws://127.0.0.1:53449/');
+    expect(launcher.printDtdUri, true);
   });
 
-  testWithoutContext('DevtoolsLauncher does not launch a new DevTools instance if one is already active', () async {
-    final Completer<void> completer = Completer<void>();
+  test(
+    'DevtoolsLauncher does not launch a new DevTools instance if one is already active',
+    () async {
+      final (BufferLogger logger, Artifacts artifacts) = getTestState();
+      final completer = Completer<void>();
+      final DevtoolsLauncher launcher = DevtoolsServerLauncher(
+        artifacts: artifacts,
+        logger: logger,
+        botDetector: const FakeBotDetector(false),
+        processManager: FakeProcessManager.list(<FakeCommand>[
+          FakeCommand(
+            command: const <String>[
+              'Artifact.engineDartBinary',
+              'devtools',
+              '--no-launch-browser',
+              // '--print-dtd',
+            ],
+            stdout: 'Serving DevTools at http://127.0.0.1:9100.\n',
+            completer: completer,
+          ),
+        ]),
+      );
+
+      DevToolsServerAddress? address = await launcher.serve();
+      expect(address?.host, '127.0.0.1');
+      expect(address?.port, 9100);
+
+      // Call `serve` again and verify that the already-running server is returned.
+      address = await launcher.serve();
+      expect(address?.host, '127.0.0.1');
+      expect(address?.port, 9100);
+    },
+  );
+
+  test('DevtoolsLauncher can launch devtools with a memory profile', () async {
+    final (BufferLogger logger, Artifacts artifacts) = getTestState();
+    final processManager = FakeProcessManager.list(<FakeCommand>[
+      const FakeCommand(
+        command: <String>[
+          'Artifact.engineDartBinary',
+          'devtools',
+          '--no-launch-browser',
+          // '--print-dtd',
+          '--vm-uri=localhost:8181/abcdefg',
+          '--profile-memory=foo',
+        ],
+        stdout: 'Serving DevTools at http://127.0.0.1:9100.\n',
+      ),
+    ]);
     final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
+      artifacts: artifacts,
       logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
+      botDetector: const FakeBotDetector(false),
+      processManager: processManager,
+    );
+
+    await launcher.launch(
+      Uri.parse('localhost:8181/abcdefg'),
+      additionalArguments: <String>['--profile-memory=foo'],
+    );
+
+    expect(launcher.processStart, completes);
+    expect(processManager, hasNoRemainingExpectations);
+  });
+
+  test('DevtoolsLauncher prints error if exception is thrown during launch', () async {
+    final (BufferLogger logger, Artifacts artifacts) = getTestState();
+    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
+      artifacts: artifacts,
+      logger: logger,
+      botDetector: const FakeBotDetector(false),
       processManager: FakeProcessManager.list(<FakeCommand>[
         const FakeCommand(
           command: <String>[
-            'pub',
-            'global',
-            'activate',
-            'devtools',
-          ],
-          stdout: 'Activated DevTools 0.9.5',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
-        FakeCommand(
-          command: const <String>[
-            'pub',
-            'global',
-            'run',
+            'Artifact.engineDartBinary',
             'devtools',
             '--no-launch-browser',
-          ],
-          stdout: 'Serving DevTools at http://127.0.0.1:9100\n',
-          completer: completer,
-        ),
-      ]),
-    );
-
-    DevToolsServerAddress address = await launcher.serve();
-    expect(address.host, '127.0.0.1');
-    expect(address.port, 9100);
-
-    // Call `serve` again and verify that the already running server is returned.
-    address = await launcher.serve();
-    expect(address.host, '127.0.0.1');
-    expect(address.port, 9100);
-  });
-
-  testWithoutContext('DevtoolsLauncher does not activate DevTools if it was recently activated', () async {
-    persistentToolState.lastDevToolsActivation = DateTime.now();
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
-      processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'run',
-            'devtools',
-            '--no-launch-browser',
-          ],
-          stdout: 'Serving DevTools at http://127.0.0.1:9100\n',
-        ),
-      ]),
-    );
-
-    await launcher.serve();
-  });
-
-  testWithoutContext('DevtoolsLauncher prints error if exception is thrown during activate', () async {
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
-      processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'activate',
-            'devtools',
-          ],
-          stderr: 'Error - could not activate devtools',
-          exitCode: 1,
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'run',
-            'devtools',
-            '--no-launch-browser',
+            // '--print-dtd',
             '--vm-uri=http://127.0.0.1:1234/abcdefg',
           ],
           exception: ProcessException('pub', <String>[]),
-        )
-      ]),
-    );
-
-    await launcher.launch(Uri.parse('http://127.0.0.1:1234/abcdefg'));
-
-    expect(logger.errorText, contains('Error running `pub global activate devtools`:\nError - could not activate devtools'));
-  });
-
-  testWithoutContext('DevtoolsLauncher prints error if exception is thrown during launch', () async {
-    final DevtoolsLauncher launcher = DevtoolsServerLauncher(
-      pubExecutable: 'pub',
-      logger: logger,
-      platform: platform,
-      persistentToolState: persistentToolState,
-      httpClient: FakeHttpClient.any(),
-      processManager: FakeProcessManager.list(<FakeCommand>[
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'activate',
-            'devtools',
-          ],
-          stdout: 'Activated DevTools 0.9.5',
         ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'list',
-          ],
-          stdout: 'devtools 0.9.6',
-        ),
-        const FakeCommand(
-          command: <String>[
-            'pub',
-            'global',
-            'run',
-            'devtools',
-            '--no-launch-browser',
-            '--vm-uri=http://127.0.0.1:1234/abcdefg',
-          ],
-          exception: ProcessException('pub', <String>[]),
-        )
       ]),
     );
 
     await launcher.launch(Uri.parse('http://127.0.0.1:1234/abcdefg'));
 
     expect(logger.errorText, contains('Failed to launch DevTools: ProcessException'));
+  });
+
+  test('DevtoolsLauncher handles failure of DevTools process on a bot', () async {
+    final (BufferLogger logger, Artifacts artifacts) = getTestState();
+    final completer = Completer<void>();
+    final launcher = DevtoolsServerLauncher(
+      artifacts: artifacts,
+      logger: logger,
+      botDetector: const FakeBotDetector(true),
+      processManager: FakeProcessManager.list(<FakeCommand>[
+        FakeCommand(
+          command: const <String>[
+            'Artifact.engineDartBinary',
+            'devtools',
+            '--no-launch-browser',
+            // '--print-dtd',
+          ],
+          stdout: 'Serving DevTools at http://127.0.0.1:9100.\n',
+          completer: completer,
+          exitCode: 255,
+        ),
+      ]),
+    );
+
+    await launcher.launch(null);
+    completer.complete();
+    expect(launcher.devToolsProcessExit, throwsToolExit());
   });
 }

@@ -2,24 +2,57 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// @dart = 2.8
+import 'dart:async';
 
+import 'package:flutter_tools/src/context/tool_context.dart';
+import 'package:flutter_tools/src/device.dart';
+import 'package:flutter_tools/src/doctor.dart';
+import 'package:flutter_tools/src/features.dart';
 import 'package:flutter_tools/src/runner/flutter_command.dart';
+import 'package:flutter_tools/src/runner/flutter_command_runner.dart';
+import 'package:unified_analytics/unified_analytics.dart';
+
+import '../../src/contexts.dart';
+import '../../src/test_flutter_command_runner.dart';
 
 typedef CommandFunction = Future<FlutterCommandResult> Function();
 
-class DummyFlutterCommand extends FlutterCommand {
-
+class DummyFlutterCommand extends FlutterCommand<TargetDevicesCommandContext>
+    with TargetDevicesCommandMixin<TargetDevicesCommandContext> {
   DummyFlutterCommand({
     this.shouldUpdateCache = false,
-    this.noUsagePath  = false,
+    this.noUsagePath = false,
     this.name = 'dummy',
     this.commandFunction,
     this.packagesPath,
-  });
+    this.fileSystemScheme,
+    this.fileSystemRoots = const <String>[],
+    TargetDevicesCommandContext? context,
+    ToolContext? toolContext,
+    Analytics? analytics,
+    DeviceManager? deviceManager,
+    Doctor? doctor,
+    FeatureFlags? featureFlags,
+  }) : super(
+         context:
+             context ??
+             TestTargetDevicesCommandContext(
+               analytics: analytics,
+               deviceManager: deviceManager,
+               doctor: doctor,
+               featureFlags: featureFlags,
+               toolContext: toolContext,
+             ),
+       );
+
+  @override
+  FlutterCommandRunner? get runner => super.runner ?? _fallbackRunner;
+  late final FlutterCommandRunner _fallbackRunner = TestFlutterCommandRunner(
+    context: TestFlutterCommandRunnerContext.from(context),
+  );
 
   final bool noUsagePath;
-  final CommandFunction commandFunction;
+  final CommandFunction? commandFunction;
 
   @override
   final bool shouldUpdateCache;
@@ -28,16 +61,22 @@ class DummyFlutterCommand extends FlutterCommand {
   String get description => 'does nothing';
 
   @override
-  Future<String> get usagePath => noUsagePath ? null : super.usagePath;
+  Future<String?> get usagePath async => noUsagePath ? null : super.usagePath;
 
   @override
   final String name;
 
   @override
   Future<FlutterCommandResult> runCommand() async {
-    return commandFunction == null ? FlutterCommandResult.fail() : await commandFunction();
+    return commandFunction == null ? FlutterCommandResult.fail() : await commandFunction!();
   }
 
   @override
-  final String packagesPath;
+  final String? packagesPath;
+
+  @override
+  final String? fileSystemScheme;
+
+  @override
+  final List<String> fileSystemRoots;
 }
